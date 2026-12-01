@@ -42,6 +42,7 @@ import {
 import { FREIGHT_ESTIMATOR_MODEL } from './freight-estimator';
 import { installQuoteEditor, isEditableDraft, quoteEditSnapshot } from './quote-editor';
 import { quoteEditorFormScript } from './quote-editor-form';
+import { isFulfilmentOnlyReissue } from './reissue-items';
 import {
   lookupQuoteRecords,
   validateQuoteLookupQuery,
@@ -1562,7 +1563,7 @@ const getConfirmedOrderItems = async (orderRecordId: string, baseItems: any[]): 
       const linkedOrders = Array.isArray(record.fields['Order'])
         ? record.fields['Order'] as string[]
         : [];
-      return linkedOrders.includes(orderRecordId);
+      return linkedOrders.includes(orderRecordId) && !isFulfilmentOnlyReissue(record.fields);
     })
     .sort((a, b) => String(a.fields['Item No'] || a.id).localeCompare(String(b.fields['Item No'] || b.id)));
 

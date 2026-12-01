@@ -9,6 +9,7 @@ import { buildQuotationRenderRequestFromQuoteItem, quotationImageIdempotencyKey 
 import { AddressInfo } from 'node:net';
 import { createQuoteApp } from '../index';
 import { createLocalQuoteFixtureWithOptions } from './local-quote-fixture';
+import { isFulfilmentOnlyReissue } from '../reissue-items';
 
 const capture = (html: string, pattern: RegExp, label: string): string => {
   const value = html.match(pattern)?.[1];
@@ -57,6 +58,29 @@ test('owner can choose a payment method and upload one idempotent expense receip
     server.once('error', reject);
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  await t.test('fulfilment-only reissues never enter legacy Quote or Invoice items', async () => {
+    const order = (await fixture.base('Order_2026').select().firstPage())[0];
+    const quoteTable = fixture.base('Quotes');
+    const quote = (await quoteTable.select().firstPage())[0];
+    const savedItems = quote.fields['Quote Items JSON'];
+    await quoteTable.update([{ id: quote.id, fields: { 'Quote Items JSON': JSON.stringify([{ itemType: 'Display box 展示盒', amount: 1280, qty: 1 }]) } }]);
+    const beforeQuote = await (await fetch(`${origin}${fixture.urls.share}`)).text();
+    const beforeInvoice = await (await fetch(`${origin}${fixture.urls.invoice}`)).text();
+    const fields = { 'Item No': 'SYN9901-R1', 'Item Type': '補發配件', 'Product Amount': 0, Order: [order.id], Description: 'SYNTHETIC_REISSUE_NOT_FOR_INVOICE', QTY: 1 };
+    assert.equal(isFulfilmentOnlyReissue(fields), true);
+    assert.equal(isFulfilmentOnlyReissue({ ...fields, 'Product Amount': 25 }), false);
+    assert.equal(isFulfilmentOnlyReissue({ ...fields, 'Item No': 'SYN9901-B' }), false);
+    const [added] = await fixture.base('Order Items').create([{ fields }]);
+    try {
+      assert.equal(await (await fetch(`${origin}${fixture.urls.share}`)).text(), beforeQuote);
+      assert.equal(await (await fetch(`${origin}${fixture.urls.invoice}`)).text(), beforeInvoice);
+    } finally {
+      await quoteTable.update([{ id: quote.id, fields: { 'Quote Items JSON': savedItems } }]);
+      // Retain this synthetic fulfilment line for subsequent regression tests.
+      assert.equal((await fixture.base('Order Items').find(added.id)).fields.Description, fields.Description);
+    }
+  });
 
   await t.test('public English Quote renders saved custom Notes with escaping and line breaks', async () => {
     const quoteTable = fixture.base('Quotes');
