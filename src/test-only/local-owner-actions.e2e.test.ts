@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
+import { calculatePilotItem } from '../quote-pilot';
+import { buildQuotationRenderRequestFromQuoteItem, quotationImageIdempotencyKey } from '../quotation-image';
 import { AddressInfo } from 'node:net';
 import { createQuoteApp } from '../index';
 import { createLocalQuoteFixtureWithOptions } from './local-quote-fixture';
@@ -100,6 +103,128 @@ test('owner can choose a payment method and upload one idempotent expense receip
   assert.equal(login.status, 303);
   const cookie = String(login.headers.get('set-cookie') || '').split(';')[0];
   assert.ok(cookie.includes('='));
+
+  await t.test('Inquiry selection shows newest dates first and preserves existing Quote links', async () => {
+    await fixture.base('Inquiries').create([
+      { fields: { 'Inquiry No': 'INQ-SYNTHETIC-OLD', 'Inquiry Date': '2026-10-01' } },
+      { fields: { 'Inquiry No': 'INQ-SYNTHETIC-NEW', 'Inquiry Date': '2026-12-01', 'Related Quote Numbers': ['QT-2026-9001'] } },
+      { fields: { 'Inquiry No': 'INQ-SYNTHETIC-MIDDLE', 'Inquiry Date': '2026-11-10' } },
+    ]);
+    const html = await (await fetch(`${origin}/quote/create`, { headers: { Cookie: cookie } })).text();
+    assert.ok(html.includes('2026-12-01 · INQ-SYNTHETIC-NEW · 已有 Quote: QT-2026-9001'));
+    assert.ok(html.indexOf('INQ-SYNTHETIC-NEW') < html.indexOf('INQ-SYNTHETIC-MIDDLE'));
+    assert.ok(html.indexOf('INQ-SYNTHETIC-MIDDLE') < html.indexOf('INQ-SYNTHETIC-OLD'));
+  });
+
+  await t.test('owner edits a Draft with preview, retained freight/profit, stale protection and idempotent save', async () => {
+    const table = fixture.base('Quotes');
+    const initialItem = {
+      ...calculatePilotItem({ itemType: '階梯', innerDimensions: {}, outerDimensions: { length: 50, depth: 18, height: 6 },
+        levels: 2, quantity: 1, chinaFreight: 40, hongKongDelivery: 10, profit: 20 }),
+      item_id: 'b90f7013-dd79-44d0-8c1b-652ffb0bfe47',
+    };
+    const created = (await table.create([{ fields: {
+      'Quote Number': 'QT-2026-9012', Status: 'Draft', 'Quote Items JSON': JSON.stringify([initialItem]),
+      'Sub Total': initialItem.amount, Total: Math.ceil(initialItem.amount), 'Discount Type': '無折扣',
+      'Public Token': 'synthetic-edit-link-unchanged', Notes: 'Original notes', 'Terms and Conditions': 'Original terms',
+      'Contact Name': 'SYNTHETIC OWNER EDIT', 'Quote Language': '中文', 'Valid Until': '2026-12-31',
+    } }]))[0];
+    const route = `/admin/quote/${created.id}/edit`;
+    const requestHeaders = { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json', Accept: 'application/json' };
+    assert.equal((await fetch(`${origin}${route}`, { redirect: 'manual' })).status, 303);
+    assert.equal((await fetch(`${origin}${route}/preview`, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
+    const html = await (await fetch(`${origin}${route}`, { headers: { Cookie: cookie } })).text();
+    const config = JSON.parse(capture(html, /var config=(\{.*?\}),form=/, 'edit config'));
+    for (const match of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) new vm.Script(match[1]);
+    assert.ok(html.includes('中國運費、香港運費、利潤及原本優惠保持不變'));
+    const body = {
+      snapshot: config.snapshot,
+      items: [{ outerL: '50', outerD: '14', outerH: '6', noOfLevels: '2', qty: '1', description: 'Changed size',
+        freight: '9999', hongKongDelivery: '9999', profit: '9999' }],
+      notes: 'International shipping excluded <script>unsafe()</script>', terms: 'Edited terms', validUntil: '2026-12-30', quoteLanguage: 'English',
+    };
+    const preview = async (payload = body, csrf = config.csrf) => fetch(`${origin}${route}/preview`, {
+      method: 'POST', headers: { ...requestHeaders, 'x-csrf-token': csrf }, body: JSON.stringify(payload),
+    });
+    assert.equal((await preview(body, 'invalid')).status, 403);
+    const wrongOrigin = await fetch(`${origin}${route}/preview`, { method: 'POST', headers: { ...requestHeaders, Origin: 'https://invalid.example', 'x-csrf-token': config.csrf }, body: JSON.stringify(body) });
+    assert.equal(wrongOrigin.status, 403);
+    const response = await preview();
+    assert.equal(response.status, 200, await response.clone().text());
+    const plan = await response.json() as { confirmationId: string; newTotal: number };
+    assert.equal(plan.newTotal, 130);
+    const otherLogin = await fetch(`${origin}/login`, { method: 'POST', redirect: 'manual', headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: 'lks', password: 'test-password', next: '/quotes' }) });
+    const otherCookie = String(otherLogin.headers.get('set-cookie') || '').split(';')[0];
+    const wrongSession = await fetch(`${origin}${route}/confirm`, { method: 'POST', headers: { ...requestHeaders, Cookie: otherCookie, 'x-csrf-token': config.csrf }, body: JSON.stringify({ confirmationId: plan.confirmationId }) });
+    assert.equal(wrongSession.status, 409, 'confirmation belongs only to the previewing session');
+    assert.equal(created.fields['Quote Items JSON'], JSON.stringify([initialItem]), 'preview must not write');
+    const confirm = (id: string) => fetch(`${origin}${route}/confirm`, {
+      method: 'POST', headers: { ...requestHeaders, 'x-csrf-token': config.csrf }, body: JSON.stringify({ confirmationId: id }),
+    });
+    let writes = 0;
+    const originalUpdate = table.update.bind(table);
+    table.update = async inputs => { writes++; return originalUpdate(inputs); };
+    try {
+      const responses = await Promise.all([confirm(plan.confirmationId), confirm(plan.confirmationId)]);
+      assert.deepEqual(responses.map(entry => entry.status), [200, 200]);
+      assert.equal(writes, 1, 'concurrent confirmation must write once');
+    } finally { table.update = originalUpdate; }
+    const item = JSON.parse(String(created.fields['Quote Items JSON']))[0];
+    assert.deepEqual([item.outerL, item.outerD, item.outerH], ['50', '14', '6']);
+    assert.deepEqual([item.freight, item.hongKongDelivery, item.profit], [40, 10, 20]);
+    assert.equal(created.fields['Public Token'], 'synthetic-edit-link-unchanged');
+    assert.equal(created.fields['Contact Name'], 'SYNTHETIC OWNER EDIT');
+    assert.equal(created.fields.Total, 130);
+    assert.equal(created.fields['Terms and Conditions'], 'Original terms', 'unexposed fields must remain unchanged');
+    assert.equal((await confirm(plan.confirmationId)).status, 200);
+    const newHtml = await (await fetch(`${origin}${route}`, { headers: { Cookie: cookie } })).text();
+    assert.ok(!newHtml.includes('<script>unsafe()</script>'));
+    assert.ok(newHtml.includes('&lt;script&gt;unsafe()&lt;/script&gt;'));
+    const fresh = JSON.parse(capture(newHtml, /var config=(\{.*?\}),form=/, 'fresh config'));
+    const freshResponse = await preview({ ...body, snapshot: fresh.snapshot });
+    assert.equal(freshResponse.status, 200);
+    const freshPlan = await freshResponse.json() as { confirmationId: string };
+    await table.update([{ id: created.id, fields: { Notes: 'Concurrent update' } }]);
+    assert.equal((await confirm(freshPlan.confirmationId)).status, 409);
+    assert.equal(created.fields.Notes, 'Concurrent update');
+    await table.update([{ id: created.id, fields: { 'Order Ref': 'rec_synthetic_converted' } }]);
+    assert.equal((await fetch(`${origin}${route}`, { headers: { Cookie: cookie } })).status, 409);
+    assert.equal((await preview()).status, 409);
+    await table.update([{ id: created.id, fields: { 'Order Ref': '' } }]);
+    await fixture.base('Order_2026').create([{ fields: { 'Source Quote Ref': 'QT-2026-9012' } }]);
+    assert.equal((await fetch(`${origin}${route}`, { headers: { Cookie: cookie } })).status, 409, 'partial conversions must also block editing');
+  });
+
+  await t.test('outer-based box edits derive inner size, keep row costs and retire stale quotation images', async () => {
+    const table = fixture.base('Quotes');
+    const item = {
+      ...calculatePilotItem({ itemType: 'Display box 展示盒', innerDimensions: { length: 27, depth: 27, height: 36 },
+        accessories: { '一體磁吸結構': 1, '上下燈': 1 }, quantity: 1, chinaFreight: 99, hongKongDelivery: 88, profit: 77 }),
+      dimensionBasis: '外尺寸為準', item_id: '55a887aa-a99c-4d57-8b8b-b1ee191c3611', quotation_image: {} as any,
+    };
+    const render = buildQuotationRenderRequestFromQuoteItem(item);
+    assert.ok(render);
+    item.quotation_image = { contract: 'quotation-image-v1', state: 'ready', idempotency_key: quotationImageIdempotencyKey(item.item_id, render), asset_key: 'synthetic-only.png' };
+    const quote = (await table.create([{ fields: {
+      'Quote Number': 'QT-2026-9013', Status: 'Draft', 'Quote Items JSON': JSON.stringify([item]),
+      'Sub Total': item.amount, Total: Math.ceil(item.amount), 'Discount Type': '無折扣', Notes: '', 'Terms and Conditions': '', 'Quote Language': '中文',
+    } }]))[0];
+    const route = `/admin/quote/${quote.id}/edit`;
+    const html = await (await fetch(`${origin}${route}`, { headers: { Cookie: cookie } })).text();
+    const config = JSON.parse(capture(html, /var config=(\{.*?\}),form=/, 'outer edit config'));
+    const headers = { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json', Accept: 'application/json', 'x-csrf-token': config.csrf };
+    const preview = await fetch(`${origin}${route}/preview`, { method: 'POST', headers, body: JSON.stringify({
+      snapshot: config.snapshot, items: [{ outerL: '30', outerD: '31', outerH: '44.6', qty: '1' }], notes: 'Outer size edited', quoteLanguage: '中文', validUntil: '',
+    }) });
+    assert.equal(preview.status, 200, await preview.clone().text());
+    const plan = await preview.json() as { confirmationId: string };
+    assert.equal((await fetch(`${origin}${route}/confirm`, { method: 'POST', headers, body: JSON.stringify(plan) })).status, 200);
+    const changed = JSON.parse(String(quote.fields['Quote Items JSON']))[0];
+    assert.deepEqual([changed.outerL, changed.outerD, changed.outerH], ['30', '31', '44.6']);
+    assert.deepEqual([changed.interL, changed.interD, changed.interH], ['29', '30', '40']);
+    assert.deepEqual([changed.freight, changed.hongKongDelivery, changed.profit], [99, 88, 77]);
+    assert.equal(changed.quotation_image, undefined, 'old-size image must not remain attached');
+  });
 
   const quotesHtml = await (await fetch(`${origin}/quotes`, { headers: { Cookie: cookie } })).text();
   for (const method of ['銀行轉帳', 'FPS', 'PayMe', '支票']) assert.ok(quotesHtml.includes(`value="${method}"`));

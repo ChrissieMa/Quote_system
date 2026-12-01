@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import vm from 'node:vm';
 import {
   ACCESSORY_DISPLAY_LABELS,
   accessoryOrderItemName,
@@ -21,6 +22,62 @@ import {
   verifyConfirmationId,
 } from './quote-pilot';
 import { estimateQuoteFreight, freightUnderquoteGap } from './freight-estimator';
+
+test('Create Quote stair fields explain incomplete input and recalculate via both native input events', () => {
+  const source = readFileSync(__dirname + '/index.ts', 'utf8');
+  const script = source.slice(source.indexOf('    function parseNum(val)'), source.indexOf('    function getElValue(id)'));
+  const nodes = new Map<string, any>();
+  const numeric = ['il', 'id', 'ih', 'ol', 'od', 'oh', 'lv', 'qty', 'freight', 'hk-delivery', 'profit', 'amt'];
+  for (const name of [...numeric, 'type', 'lh', 'level-heights-editor', 'ih-case-note', 'calculation-note', 'stair-note', 'dimension-basis-wrap']) {
+    const listeners: Record<string, Array<() => void>> = {};
+    nodes.set('.f-' + name, {
+      value: name === 'type' ? '階梯' : name === 'qty' ? '1' : '',
+      type: numeric.includes(name) ? 'number' : 'text', tagName: name === 'type' ? 'SELECT' : 'INPUT',
+      style: {}, disabled: false, textContent: '', innerHTML: '', listeners,
+      classList: { contains: (className: string) => className === 'f-' + name },
+      addEventListener: (event: string, fn: () => void) => (listeners[event] ||= []).push(fn),
+      querySelectorAll: () => [],
+    });
+  }
+  const basis = [{ value: '內尺寸為準', checked: true }, { value: '外尺寸為準', checked: false }];
+  const attributes = new Map<string, string>();
+  const row = {
+    querySelector: (selector: string) => nodes.get(selector) || null,
+    querySelectorAll: (selector: string) => selector === '.f-dimension-basis' ? basis
+      : selector === 'input, select' ? [...numeric, 'type'].map(name => nodes.get('.f-' + name)) : [],
+    getAttribute: (name: string) => attributes.get(name) || '',
+    setAttribute: (name: string, value: string) => attributes.set(name, value),
+  };
+  const context: any = { RMB_DIVISOR: 0.85 };
+  vm.createContext(context);
+  vm.runInContext(script, context);
+  context.updateStandaloneItemEditor(row);
+  for (const dimension of ['il', 'id', 'ih']) {
+    assert.equal(nodes.get('.f-' + dimension).style.display, 'none');
+    assert.equal(nodes.get('.f-' + dimension).disabled, true);
+  }
+  assert.equal(nodes.get('.f-stair-note').style.display, 'block');
+  assert.equal(basis[1].checked, true);
+  context.calcRowAmount(row);
+  assert.match(nodes.get('.f-calculation-note').textContent, /Outer L.*Outer D.*Outer H.*Levels/);
+  for (const [name, value] of [['ol', '50'], ['od', '14'], ['oh', '6']]) nodes.get('.f-' + name).value = value;
+  context.calcRowAmount(row);
+  assert.equal(nodes.get('.f-amt').value, '');
+  assert.equal(nodes.get('.f-calculation-note').textContent, '未能計價，請填：Levels（層數）');
+  nodes.get('.f-lv').value = '2';
+  context.updateLevelHeightEditor(row);
+  assert.equal(nodes.get('.f-ih').style.display, 'none', 'editing Levels must not reopen the irrelevant inner height');
+  assert.equal(context.calcRowAmount(row).toFixed(2), '59.65');
+  assert.equal(nodes.get('.f-calculation-note').textContent, '');
+  context.recalcSubtotal = () => context.calcRowAmount(row);
+  context.bindRowEvents(row);
+  nodes.get('.f-od').value = '18';
+  for (const listener of nodes.get('.f-od').listeners.change) listener();
+  assert.equal(nodes.get('.f-amt').value, '71.65');
+  nodes.get('.f-od').value = '12';
+  for (const listener of nodes.get('.f-od').listeners.input) listener();
+  assert.equal(nodes.get('.f-amt').value, '53.65');
+});
 
 const displayBoxItem = (
   accessories: Record<string, number>,

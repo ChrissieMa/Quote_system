@@ -40,6 +40,7 @@ import {
   type PilotQuoteInput,
 } from './quote-pilot';
 import { FREIGHT_ESTIMATOR_MODEL } from './freight-estimator';
+import { installQuoteEditor, isEditableDraft } from './quote-editor';
 import {
   lookupQuoteRecords,
   validateQuoteLookupQuery,
@@ -100,6 +101,7 @@ import {
 } from './security';
 import {
   createImmutableItemId,
+  buildQuotationRenderRequestFromQuoteItem,
   ensureImmutableItemIds,
   InMemoryQuotationImageRecoveryClaims,
   isImmutableItemId,
@@ -498,6 +500,7 @@ const tableExpenseChecklist = base(options.environment.AIRTABLE_TABLE_EXPENSE_CH
 const tableMonthlyFinance = base(options.environment.AIRTABLE_TABLE_MONTHLY_FINANCE || 'Monthly Finance');
 const tableMarketingSpend = base(options.environment.AIRTABLE_TABLE_MARKETING_SPEND || 'Marketing Spend');
 const quoteItemsMutationLock = new InProcessQuoteItemsLock();
+const quoteLifecycleLock = new InProcessQuoteItemsLock();
 if (GOOGLE_DRIVE_QUOTATION_IMAGE_PROVIDER && BROWSER_QUOTATION_IMAGE_BRIDGE) {
   quotationImageRuntime.coordinator = new QuotationImageCoordinator(
     BROWSER_QUOTATION_IMAGE_BRIDGE,
@@ -2037,7 +2040,7 @@ const formalAccessoryName = (rawName: string): string => {
     '三圈燈｜獨立上下燈板': '獨立燈板 - 上下燈',
     '三圈上下燈': '上下燈',
   };
-  return aliases[name] || name;
+  return accessoryStorageName(aliases[name] || name);
 };
 
 const normalizeAccessoryMap = (value: Record<string, number>): Record<string, number> =>
@@ -4671,6 +4674,56 @@ app.post('/inquiry/create', requireAdmin, requireSameOrigin, async (req: Request
 // ═══════════════════════════════════════════════════════════════════════════
 // ROUTE: GET /quotes  — Dashboard
 // ═══════════════════════════════════════════════════════════════════════════
+installQuoteEditor({
+  app, table: tableQuotes, requireAdmin, requireSameOrigin, formToken: () => getOwnerFormToken(), renderPage,
+  converted: async fields => (await tableOrders.select({
+    filterByFormula: `{Source Quote Ref} = '${safeFormulaLiteral(String(fields['Quote Number'] || ''))}'`, maxRecords: 1,
+  }).firstPage()).length > 0,
+  lifecycleLock: quoteLifecycleLock, itemsLock: quoteItemsMutationLock,
+  calculate(fields, raw) {
+    const original = parseQuoteItems(fields['Quote Items JSON']);
+    const priceKeys = ['interL', 'interD', 'interH', 'outerL', 'outerD', 'outerH', 'noOfLevels', 'levelHeights', 'qty', 'dimensionBasis'];
+    const repriced = raw.items.map((item: any, index: number) => priceKeys.some(key => String(item[key] ?? '') !== String(original[index][key] ?? '')));
+    if (repriced.some(Boolean) && !fields['Discount Type'] && Number(fields.Discount ?? 1) < 1) {
+      throw new Error('呢張舊報價嘅優惠未有完整記錄，請先核對優惠，避免重新計價時遺失折扣。');
+    }
+    raw.items = raw.items.map((item: any, index: number) => {
+      if (repriced[index] && item.itemType === 'Display box 展示盒' && item.dimensionBasis === OUTER_DIMENSION_BASIS) {
+        const reference = calculatedItemFromStored(original[index], {});
+        const next = { ...item };
+        for (const axis of ['L', 'D', 'H']) {
+          const outside = `outer${axis}`;
+          const inside = `inter${axis}`;
+          next[inside] = String(Number(item[outside]) - (Number((reference as any)[outside]) - Number((reference as any)[inside])));
+        }
+        return next;
+      }
+      return item;
+    });
+    const items = ensureImmutableItemIds(raw.items.map((item: any, index: number) => repriced[index]
+      ? { ...original[index], ...buildAuthoritativeQuoteBody({ ...raw, items: [item] }, true).items[0] }
+      : { ...original[index], forWhat: item.forWhat, description: item.description }), { preserveExisting: true });
+    const changed = items.filter((item, index) => !original[index].item_id || JSON.stringify(buildQuotationRenderRequestFromQuoteItem(item))
+      !== JSON.stringify(buildQuotationRenderRequestFromQuoteItem(original[index])));
+    for (const item of changed) delete item.quotation_image;
+    const prepared = prepareNewQuoteItemsForQuotationImageJobs(changed, { enabled: QUOTATION_IMAGE_ENABLED, runtime: quotationImageRuntime });
+    const preparedById = new Map(prepared.items.map(item => [item.item_id, item]));
+    const finalItems = items.map(item => preparedById.get(item.item_id) || item);
+    const subtotal = repriced.some(Boolean) ? Math.round(finalItems.reduce((sum, item) => sum + Number(item.amount || 0), 0) * 100) / 100 : Number(fields['Sub Total'] || 0);
+    const total = repriced.some(Boolean) ? Math.max(0, Math.ceil(subtotal - quoteDiscountValue(fields, subtotal))) : Number(fields.Total || 0);
+    return {
+      fields: {
+        'Quote Items JSON': JSON.stringify(finalItems), 'Description Summary': quoteDescriptionSummary(finalItems),
+        'Sub Total': subtotal, Total: total,
+        Notes: raw.notes, 'Terms and Conditions': raw.terms, 'Quote Language': raw.quoteLanguage,
+        'Valid Until': raw.validUntil || null,
+      },
+      jobs: prepared.jobs,
+    };
+  },
+  schedule: (jobs, id) => scheduleQuotationImageJobsAfterWrite(jobs, id, quotationImageRuntime),
+});
+
 app.get('/quotes', requireAdmin, async (req: Request, res: Response) => {
   try {
     const filterStatus = (req.query.status as string) || 'all';
@@ -4775,6 +4828,9 @@ app.get('/quotes', requireAdmin, async (req: Request, res: Response) => {
 
           // 1. View Quote
           actions += `<a href="${publicQuotePath(token)}" class="btn btn-outline btn-sm" target="_blank">View Quote</a>`;
+          if (isEditableDraft(f)) {
+            actions += ` <a href="/admin/quote/${encodeURIComponent(r.id)}/edit" class="btn btn-primary btn-sm">修改報價</a>`;
+          }
 
           if (canCreateRevision) {
             actions += ` <a href="/admin/quote/${encodeURIComponent(r.id)}/revise" class="btn btn-outline btn-sm">加入配件並建立修訂報價</a>`;
@@ -5051,17 +5107,18 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
   const promotionTypeOptionTags = renderSelectOptionTags(promotionTypeOptions);
   const deliveryOfferReasonOptionTags = renderSelectOptionTags(deliveryOfferReasonOptions);
   try {
-    const inquiryRecords = await tableInquiries.select({ maxRecords: 100 }).all();
+    const inquiryRecords = await tableInquiries.select({ maxRecords: 100, sort: [{ field: 'Inquiry Date', direction: 'desc' }] }).all();
     inquiryOptions += inquiryRecords.map((record) => {
       const f = record.fields;
       const label = String(f['Inquiry Ref'] || f['Inquiry No'] || f['Customer Name'] || f['Phone'] || record.id);
+      const inquiryDate = String(f['Inquiry Date'] || '').slice(0, 10);
       const channel = f['Channel'] ? ` · ${String(f['Channel'])}` : '';
       const relatedQuoteNumbers = Array.isArray(f['Related Quote Numbers'])
         ? f['Related Quote Numbers'].map(value => String(value).trim()).filter(Boolean)
         : [];
       const quoteHistory = relatedQuoteNumbers.length ? ` · 已有 Quote: ${relatedQuoteNumbers.join('、')}` : '';
       const linkedMonthId = getLinkedRecordId(f['Monthly Performance']) || '';
-      return `<option value="${record.id}"${record.id === selectedInquiryRecordId ? ' selected' : ''} data-name="${escapeHtml(String(f['Customer Name'] || ''))}" data-phone="${escapeHtml(String(f['Phone'] || ''))}" data-channel="${escapeHtml(String(f['Channel'] || ''))}" data-campaign="${escapeHtml(String(f['Campaign / Source Detail'] || ''))}" data-month="${escapeHtml(linkedMonthId)}">${escapeHtml(label + channel + quoteHistory)}</option>`;
+      return `<option value="${record.id}"${record.id === selectedInquiryRecordId ? ' selected' : ''} data-name="${escapeHtml(String(f['Customer Name'] || ''))}" data-phone="${escapeHtml(String(f['Phone'] || ''))}" data-channel="${escapeHtml(String(f['Channel'] || ''))}" data-campaign="${escapeHtml(String(f['Campaign / Source Detail'] || ''))}" data-month="${escapeHtml(linkedMonthId)}">${escapeHtml((inquiryDate ? inquiryDate + ' · ' : '') + label + channel + quoteHistory)}</option>`;
     }).join('');
   } catch (error) {
     console.warn('Unable to load Inquiries for Create Quote:', error);
@@ -5246,6 +5303,7 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
                   <tr>
                     <td style="min-width:178px;">
                       <select class="f-type"><option value="Display box 展示盒">Display box 展示盒</option><option value="Display Case 疊高展示櫃">Display Case 疊高展示櫃</option><option value="階梯">階梯</option><option value="單塊燈板">單塊燈板</option><option value="單塊板件">單塊板件</option></select>
+                      <div class="f-stair-note" style="display:none;margin-top:6px;padding:6px 7px;border-radius:5px;background:#eff6ff;color:#1d4ed8;font-size:12px;line-height:1.4;">階梯以外尺寸計價：請填右邊 Outer L／D／H 及 Levels（層數）。</div>
                       <div class="f-standalone-note" style="display:none;margin-top:6px;padding:6px 7px;border-radius:5px;background:#eff6ff;color:#1d4ed8;font-size:11px;line-height:1.4;"></div>
                       <div class="f-dimension-basis-wrap" style="display:flex;flex-direction:column;gap:3px;margin-top:7px;padding:6px 7px;border:1px solid #e5e7eb;border-radius:5px;background:#f8fafc;font-size:12px;white-space:nowrap;">
                         <label><input type="radio" class="f-dimension-basis" value="內尺寸為準" checked> 內尺寸為準</label>
@@ -5433,7 +5491,7 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
                     <td style="min-width:132px;vertical-align:top;"><input type="number" class="f-freight amount-input" step="0.01" style="width:100%;min-width:80px" title="內地運費"><div class="f-freight-estimate freight-estimate-hint" aria-live="polite">輸入尺寸後顯示建議</div></td>
                     <td style="min-width:142px;vertical-align:top;"><input type="number" class="f-hk-delivery amount-input" min="0" step="0.01" style="width:100%;min-width:95px" title="輸入此 Item 的香港本地送貨估算總數"><div class="f-hk-delivery-estimate freight-estimate-hint" aria-live="polite">輸入尺寸後顯示建議</div></td>
                     <td><input type="number" class="f-profit amount-input" step="0.01" style="width:80px"></td>
-                    <td><input type="number" class="f-amt amount-input" step="0.01" style="width:90px;background:#f9fafb;" readonly></td>
+                    <td><input type="number" class="f-amt amount-input" step="0.01" style="width:90px;background:#f9fafb;" readonly><div class="f-calculation-note" aria-live="polite" style="font-size:12px;color:#b45309;line-height:1.4;margin-top:5px;"></div></td>
                     <td><button type="button" class="btn btn-danger btn-sm" onclick="removeRow(this)">✕</button></td>
                   </tr>
                 </tbody>
@@ -5577,6 +5635,7 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
 
     function updateStandaloneItemEditor(row) {
       var itemType = String((row.querySelector('.f-type') || {}).value || '');
+      var isStair = itemType === '階梯';
       var isLightPanel = itemType === '單塊燈板';
       var isPanel = itemType === '單塊板件';
       var isStandalone = isLightPanel || isPanel;
@@ -5610,7 +5669,12 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
       }
       if (faceWrap) faceWrap.style.display = isPanel ? 'block' : 'none';
       if (faceSelect) faceSelect.disabled = !isPanel;
-      if (basisWrap) basisWrap.style.display = isStandalone ? 'none' : 'flex';
+      if (basisWrap) basisWrap.style.display = isStandalone || isStair ? 'none' : 'flex';
+      if (isStair) row.querySelectorAll('.f-dimension-basis').forEach(function(input) {
+        input.checked = input.value === '外尺寸為準';
+      });
+      var stairNote = row.querySelector('.f-stair-note');
+      if (stairNote) stairNote.style.display = isStair ? 'block' : 'none';
       if (note) {
         note.style.display = isStandalone ? 'block' : 'none';
         note.textContent = isLightPanel
@@ -5619,8 +5683,8 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
       }
       [innerLength, innerDepth, innerHeight].forEach(function(input) {
         if (!input) return;
-        input.style.display = isStandalone ? 'none' : '';
-        input.disabled = isStandalone;
+        input.style.display = isStandalone || isStair ? 'none' : '';
+        input.disabled = isStandalone || isStair;
         if (isStandalone) input.value = '';
       });
       if (innerHeightNote && isStandalone) innerHeightNote.style.display = 'none';
@@ -5910,8 +5974,8 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
       if (!editor || !hidden) return;
 
       if (interHInput) {
-        interHInput.style.display = isDisplayCase ? 'none' : '';
-        interHInput.disabled = isDisplayCase;
+        interHInput.style.display = isDisplayCase || isStair ? 'none' : '';
+        interHInput.disabled = isDisplayCase || isStair;
       }
       if (interHNote) interHNote.style.display = isDisplayCase ? 'block' : 'none';
 
@@ -6258,6 +6322,19 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
         h = outerH;
       }
 
+      var calculationNote = row.querySelector('.f-calculation-note');
+      if (calculationNote) calculationNote.textContent = '';
+      if (isStair) {
+        var missingStairFields = [];
+        if (!(outerL > 0)) missingStairFields.push('Outer L（外長）');
+        if (!(outerD > 0)) missingStairFields.push('Outer D（外深）');
+        if (!(outerH > 0)) missingStairFields.push('Outer H（外高）');
+        if (!(enteredLevels > 0)) missingStairFields.push('Levels（層數）');
+        if (calculationNote && missingStairFields.length) {
+          calculationNote.textContent = '未能計價，請填：' + missingStairFields.join('、');
+        }
+      }
+
       if ((isStair && (!(outerL > 0 && outerD > 0 && outerH > 0) || !(enteredLevels > 0)))
         || (isStandaloneLightPanel && !(l > 0 && d > 0))
         || (isStandalonePanel && (!(l > 0 && d > 0 && h > 0) || !panelFace))
@@ -6405,6 +6482,12 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
           if (el.classList.contains('f-door-option') || el.classList.contains('f-integrated-rgb-select')) {
             updateIntegratedMagneticOptions(row);
           }
+          updateOuterDimensions(row);
+          recalcSubtotal();
+        });
+        // Native number controls and autofill may commit via change rather than input.
+        if (el.type === 'number') el.addEventListener('change', function() {
+          if (el.classList.contains('f-lv')) updateLevelHeightEditor(row);
           updateOuterDimensions(row);
           recalcSubtotal();
         });
@@ -7813,7 +7896,8 @@ app.post('/admin/quote/:token/convert', requireAdmin, requireSameOrigin, async (
     const records = await tableQuotes.select({ filterByFormula: `{Public Token} = '${token}'` }).firstPage();
     if (records.length === 0) return publicDocumentNotFound(res);
 
-    const quote = records[0];
+    return await quoteLifecycleLock.run(records[0].id, async () => {
+    const quote = await tableQuotes.find(records[0].id);
     const qf = quote.fields;
 
     // Use submitted customer phone first; fall back to quote phone
@@ -8066,6 +8150,7 @@ app.post('/admin/quote/:token/convert', requireAdmin, requireSameOrigin, async (
     });
 
     res.redirect(`/quotes?converted=${invoiceNumber}`);
+    });
   } catch (error: any) {
     console.error(error);
     res.status(500).send(renderPage('Error', `<div class="alert alert-danger">Error converting quote: ${escapeHtml(error.message)}</div><a href="/quotes" class="btn btn-secondary" style="margin-top:10px;">Back</a>`));
