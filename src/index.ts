@@ -40,7 +40,8 @@ import {
   type PilotQuoteInput,
 } from './quote-pilot';
 import { FREIGHT_ESTIMATOR_MODEL } from './freight-estimator';
-import { installQuoteEditor, isEditableDraft } from './quote-editor';
+import { installQuoteEditor, isEditableDraft, quoteEditSnapshot } from './quote-editor';
+import { quoteEditorFormScript } from './quote-editor-form';
 import {
   lookupQuoteRecords,
   validateQuoteLookupQuery,
@@ -3624,6 +3625,7 @@ const SHARED_CSS = `
   .divider { border: none; border-top: 1px solid #e5e7eb; margin: 20px 0; }
 
   /* ── Responsive ── */
+  .material-mobile { display: none; }
   @media (max-width: 640px) {
     body { padding: 10px; }
     .doc-header { flex-direction: column; gap: 12px; }
@@ -3635,6 +3637,8 @@ const SHARED_CSS = `
     .items-input-table { font-size: 11px; }
     .items-input-table th, .items-input-table td { padding: 4px 4px; }
     .quote-items-wrap { overflow: visible; min-width: 0; max-width: 100%; }
+    .quote-items-wrap .material-desktop { display: none; }
+    .quote-items-wrap .material-mobile { display: block; white-space: nowrap; font-size: clamp(11px, 3.5vw, 14px); }
     .quote-items-table {
       display: block;
       width: 100%;
@@ -3646,21 +3650,30 @@ const SHARED_CSS = `
     .quote-items-table colgroup,
     .quote-items-table thead { display: none; }
     .quote-items-table tbody { display: block; width: 100%; }
+    .quote-items-table .quote-item-card {
+      border: 3px solid #a95318;
+      border-radius: 10px;
+      overflow: hidden;
+      margin-bottom: 24px;
+      font-size: 17px;
+      font-weight: 700;
+      background: #fff;
+    }
     .quote-items-table .item-main-row {
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       width: 100%;
       overflow: hidden;
-      border: 1px solid #e5e7eb;
-      border-radius: 8px;
+      border: 0;
+      border-radius: 0;
       background: #fff;
     }
     .quote-items-table .item-main-row td {
       display: block;
       min-width: 0;
-      padding: 9px 10px;
+      padding: 12px;
       border: 0;
-      border-bottom: 1px solid #f0e0d0;
+      border-bottom: 2px solid #d6b89f;
       background: #fff !important;
       text-align: left !important;
       overflow-wrap: anywhere;
@@ -3669,8 +3682,8 @@ const SHARED_CSS = `
       content: attr(data-label);
       display: block;
       margin-bottom: 3px;
-      color: #d8833b;
-      font-size: 10px;
+      color: #99460e;
+      font-size: 13px;
       font-weight: 700;
       letter-spacing: 0.3px;
       text-transform: uppercase;
@@ -3678,31 +3691,29 @@ const SHARED_CSS = `
     .quote-items-table .item-cell-index,
     .quote-items-table .item-cell-type,
     .quote-items-table .item-cell-for { grid-column: 1 / -1; }
-    .quote-items-table .item-cell-index {
-      padding: 7px 10px;
+    .quote-items-table .item-main-row .item-cell-index {
+      padding: 10px 12px;
       color: #fff;
-      background: #d8833b !important;
-      font-weight: 700;
+      background: #a95318 !important;
+      font-size: 20px;
+      font-weight: 800;
     }
-    .quote-items-table .item-cell-index::before {
-      display: inline;
-      margin-right: 6px;
-      color: #fff;
-    }
+    .quote-items-table .item-main-row .item-cell-index::before { content: 'Item '; display: inline; color: #fff; font-size: inherit; }
+    .quote-items-table .item-cell-dimension { font-size: 19px; font-weight: 800; }
     .quote-items-table .item-sub-detail {
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       width: 100%;
-      margin-top: 6px;
+      margin-top: 0;
       overflow: hidden;
-      border: 1px solid #f0e0d0;
-      border-radius: 8px;
+      border: 0;
+      border-radius: 0;
       background: #fffaf5;
     }
     .quote-items-table .item-sub-detail td {
       display: block;
       min-width: 0;
-      padding: 9px 10px;
+      padding: 12px;
       border: 0;
       background: #fffaf5 !important;
       text-align: left !important;
@@ -3711,13 +3722,19 @@ const SHARED_CSS = `
     .quote-items-table .item-sub-spacer { display: none; }
     .quote-items-table .item-sub-accessories,
     .quote-items-table .item-sub-description { grid-column: 1 / -1; }
+    .quote-items-table .mini-label { color: #99460e; font-size: 14px; font-weight: 800; }
+    .quote-items-table .acc-tags { gap: 8px; }
+    .quote-items-table .acc-tag { border: 2px solid #a95318; padding: 7px 9px; font-size: 17px; font-weight: 800; color: #72350c; white-space: normal; overflow-wrap: anywhere; }
+    .quote-items-table .item-sub-description { border-top: 2px solid #d6b89f; border-bottom: 2px solid #d6b89f; }
+    .quote-items-table .optional-addons-row, .quote-items-table .optional-addons-row td { display: block; width: 100%; }
     .quote-items-table .quotation-image-row {
       display: block;
       width: 100%;
-      margin: 6px 0 16px;
+      margin: 0;
       overflow: hidden;
-      border: 1px solid #e5e7eb;
-      border-radius: 8px;
+      border: 0;
+      border-top: 2px solid #d6b89f;
+      border-radius: 0;
       background: #fff;
     }
     .quote-items-table .quotation-image-row td {
@@ -4676,6 +4693,7 @@ app.post('/inquiry/create', requireAdmin, requireSameOrigin, async (req: Request
 // ═══════════════════════════════════════════════════════════════════════════
 installQuoteEditor({
   app, table: tableQuotes, requireAdmin, requireSameOrigin, formToken: () => getOwnerFormToken(), renderPage,
+  renderEditor: async (req, res, record) => renderQuoteForm(req, res, record),
   converted: async fields => (await tableOrders.select({
     filterByFormula: `{Source Quote Ref} = '${safeFormulaLiteral(String(fields['Quote Number'] || ''))}'`, maxRecords: 1,
   }).firstPage()).length > 0,
@@ -5085,7 +5103,7 @@ app.get('/admin/quote/:recordId/revise', requireAdmin, async (req: Request, res:
 // ═══════════════════════════════════════════════════════════════════════════
 // ROUTE: GET /quote/create
 // ═══════════════════════════════════════════════════════════════════════════
-app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
+const renderQuoteForm = async (req: Request, res: Response, editingRecord?: { id: string; fields: Record<string, any> }): Promise<void> => {
   let inquiryOptions = '<option value="">不連結查詢</option>';
   let performanceMonthOptions = '<option value="">不連結月份</option>';
   let campaignOptions = '<option value="">請選擇 Campaign / Ads</option>';
@@ -5155,10 +5173,34 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
   }
 
   const freightEstimatorModelJson = JSON.stringify(FREIGHT_ESTIMATOR_MODEL).replace(/</g, '\\u003c');
+  const f = editingRecord?.fields;
+  const editorScript = f && editingRecord ? quoteEditorFormScript({
+    path: `/admin/quote/${editingRecord.id}/edit`, snapshot: quoteEditSnapshot(f), csrf: getOwnerFormToken(),
+    fields: {
+      contactName: f['Contact Name'] || f['Customer Name'] || '', phone: f.Phone || f['Customer Phone'] || '',
+      contactMethod: f['Contact Method'] || 'WhatsApp', contactHandle: f['Contact Handle / Reference'] || '',
+      quoteLanguage: f['Quote Language'] || '中文', channel: f['Quote Source / Channel'] || '',
+      campaign: f['Campaign / Source Detail'] || '', inquiry: getLinkedRecordId(f.Inquiry) || '',
+      month: getLinkedRecordId(f['Performance Month']) || '', promotionType: f['Promotion / Offer Type'] || '',
+      discountType: f['Discount Type'] || '無折扣', discountMultiplier: f['Discount Multiplier'] ?? '',
+      discountAmountHkd: f['Discount Amount HKD'] || 0, deliveryChargeMode: f['Delivery Charge Mode'] || '已包本地送貨',
+      deliveryOfferReason: f['Delivery Offer Reason'] || '', validUntil: f['Valid Until'] || '',
+      notes: f.Notes || '', terms: f['Terms and Conditions'] || '',
+    },
+    items: parseQuoteItems(f['Quote Items JSON']).map(item => {
+      const keys = ['itemType', 'forWhat', 'description', 'dimensionBasis', 'interL', 'interD', 'interH', 'outerL', 'outerD', 'outerH', 'noOfLevels', 'levelHeights', 'qty', 'freight', 'hongKongDelivery', 'profit', 'amount'];
+      const saved = Object.fromEntries(keys.map(key => [key, item[key] ?? '']));
+      saved.hongKongDelivery = item.hongKongDelivery ?? item.deliveryCostReserve ?? 0;
+      const reference = item.itemType === 'Display box 展示盒' && item.dimensionBasis === OUTER_DIMENSION_BASIS ? calculatedItemFromStored(item, {}) : null;
+      return { ...saved, accessoryQty: accessoryMapFromStoredItem(item), customAccessories: item.customAccessories || [],
+        optionalAddons: storedOptionalAddons(item), outerIncrements: Object.fromEntries(['L', 'D', 'H'].map(axis => [axis, reference ? Number((reference as any)[`outer${axis}`]) - Number((reference as any)[`inter${axis}`]) : 0])) };
+    }),
+  }) : '';
   const content = `
     <div class="doc-card">
-      ${docHeader('建立報價單', 'Create Quote')}
+      ${docHeader(editingRecord ? '修改報價' : '建立報價單', editingRecord ? 'Edit Quote' : 'Create Quote')}
       <div class="doc-body">
+        ${f ? `<div class="alert alert-info"><strong>${escapeHtml(String(f['Quote Number'] || ''))}</strong> · 修改尺寸、層數、數量或內容後，先預覽再儲存。中國運費、香港運費、利潤及原本優惠保持不變。</div>` : ''}
         <form id="quoteForm">
 
           <div class="section">
@@ -5585,8 +5627,9 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
           </div>
 
           <div style="text-align:right;">
-            <button type="submit" class="btn btn-primary" style="font-size:16px;padding:12px 32px;">Generate Quote</button>
+            <button type="submit" class="btn btn-primary" style="font-size:16px;padding:12px 32px;">${editingRecord ? '重新計價並預覽' : 'Generate Quote'}</button>
           </div>
+          ${editingRecord ? `<div class="offer-preview" id="quoteEditResult" style="display:none;margin-top:20px;"><div class="line"><span>原本總額</span><strong id="quoteEditOldTotal"></strong></div><div class="line final"><span>修改後總額</span><strong id="quoteEditNewTotal"></strong></div><p id="quoteEditMessage" role="status"></p><button type="button" id="quoteEditConfirm" class="btn btn-primary" style="display:none;">確認儲存修改</button></div>` : ''}
         </form>
       </div>
     </div>
@@ -5613,6 +5656,7 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
     .f-optional-addon-note{margin-top:6px;padding:7px 8px;border-radius:5px;background:#fef3c7;color:#92400e;line-height:1.45}
   </style>
   <script>
+    ${editorScript}
     var RMB_DIVISOR = 0.85;
     var FREIGHT_ESTIMATOR_MODEL = ${freightEstimatorModelJson};
 
@@ -6199,7 +6243,7 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
       var isStair = itemType === '階梯';
       var isStandalone = isStandaloneItemType(itemType);
       var isStandaloneLightPanel = itemType === '單塊燈板';
-      var isManualOuter = isDisplayCase || isStair || isStandalone;
+      var isManualOuter = isDisplayCase || isStair || isStandalone || row.getAttribute('data-edit-outer-basis') === 'true';
       ['.f-ol', '.f-od', '.f-oh'].forEach(function(selector) {
         var input = row.querySelector(selector);
         if (!input) return;
@@ -6546,6 +6590,7 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
         sum += calcRowAmount(row);
         updateFreightEstimate(row);
       });
+      if (typeof quoteEditReconcileSubtotal === 'function') sum = quoteEditReconcileSubtotal(rows);
       document.getElementById('subtotal').value = sum.toFixed(2);
       recalcTotal();
     }
@@ -6976,6 +7021,7 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
           terms: form.querySelector('[name=terms]').value,
           items: collectItems()
         };
+        if (typeof quoteEditSubmit === 'function') { quoteEditSubmit(payload); return; }
         fetch('/quote/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -6999,12 +7045,14 @@ app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => {
         document.getElementById('inquiryRecordId').addEventListener('change', function () { setElValue('attributionCode', ''); setElValue('attributionTransferredInquiryId', ''); });
         document.getElementById('attributionCode').addEventListener('input', function () { setElValue('attributionTransferredInquiryId', ''); });
       }` : ''}
+      if (typeof quoteEditInitialize === 'function') quoteEditInitialize();
       recalcSubtotal();
     });
   </script>`;
 
-  res.send(renderPage('Create Quote', content, extraHead));
-});
+  res.send(renderPage(editingRecord ? 'Edit Quote' : 'Create Quote', content, extraHead));
+};
+app.get('/quote/create', requireAdmin, async (req: Request, res: Response) => { await renderQuoteForm(req, res); });
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ROUTE: POST /quote/create
@@ -7505,7 +7553,7 @@ app.get(['/quote/:token', '/q/:token'], async (req: Request, res: Response) => {
       : items.map((item: any, idx: number) => {
           const internalDimensions = itemInternalDimensionLines(item);
           const itemHasLevels = Number(item?.noOfLevels) > 0;
-          return `<tr class="item-main-row">
+          return `<tbody class="quote-item-card" aria-label="Item ${idx + 1}"><tr class="item-main-row">
             <td class="item-cell-index" data-label="#">${idx + 1}</td>
             <td class="item-cell-type" data-label="${L.itemType}">${escapeHtml(item.itemType) || '-'}<div class="dimension-basis-note">${escapeHtml(quoteItemDimensionNote(item, isEnglish, L.dimensionBasis))}</div></td>
             <td class="item-cell-for" data-label="${L.forWhat}">${escapeHtml(item.forWhat) || '-'}</td>
@@ -7530,7 +7578,7 @@ app.get(['/quote/:token', '/q/:token'], async (req: Request, res: Response) => {
               itemColumnCount,
               quotationImageDisclaimer(item, isEnglish, Boolean(presentation)),
             );
-          })()}`;
+          })()}</tbody>`;
         }).join('');
 
     // Contact info block (always shown from Quotes table)
@@ -7572,7 +7620,7 @@ app.get(['/quote/:token', '/q/:token'], async (req: Request, res: Response) => {
           <div class="section">
             <div class="section-title">${L.items}</div>
             <div class="quote-items-wrap">
-              <div class="material-banner">${escapeHtml(isEnglish ? MATERIAL_NOTE_EN : MATERIAL_NOTE)}</div><table class="items-table quote-items-table">
+              <div class="material-banner"><span class="material-desktop">${escapeHtml(isEnglish ? MATERIAL_NOTE_EN : MATERIAL_NOTE)}</span><span class="material-mobile">${isEnglish ? 'Premium 5mm Crystal-Clear Acrylic' : '全線採用 5MM 高清亞加力厚板'}</span></div><table class="items-table quote-items-table">
                 <colgroup>
                   <col class="col-index">
                   <col class="col-item-type">
@@ -7595,7 +7643,7 @@ app.get(['/quote/:token', '/q/:token'], async (req: Request, res: Response) => {
                     <th>${L.outerH}</th>
                   </tr>
                 </thead>
-                <tbody>${itemRows}</tbody>
+                ${items.length ? itemRows : `<tbody>${itemRows}</tbody>`}
               </table>
             </div>
           </div>

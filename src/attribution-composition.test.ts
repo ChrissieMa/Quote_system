@@ -367,8 +367,8 @@ test('Quote editor release preserves Production-disabled gates and loads durable
   const normalized = source.replace('const ATTRIBUTION_ACTIVATION_ENABLED = true;', 'const ATTRIBUTION_ACTIVATION_ENABLED = false;').replace('const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = true;', 'const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = false;');
   assert.ok(cli.includes('const ATTRIBUTION_ACTIVATION_ENABLED = false;'));
   assert.ok(cli.includes('const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = false;'));
-  // Reviewed Quote editor, stair guidance and Inquiry sorting; activation code stays unchanged.
-  assert.equal(createHash('sha256').update(normalized).digest('hex'), 'd1c0966370a6beb90c2e4746a886c9c7b85b377ee9114aa844d1af7e3ea6ce04');
+  // Reviewed shared Quote editor and mobile readability; activation code stays unchanged.
+  assert.equal(createHash('sha256').update(normalized).digest('hex'), '897b25d8d16714a410286b52fa3b4179ad94159ce7d3b0d3b76452aa467d7b85');
   assert.ok(cli.includes('if (ATTRIBUTION_ACTIVATION_ENABLED) {'));
   assert.ok(cli.indexOf('loadApprovedAttributionDeploymentFile(') > cli.indexOf('if (ATTRIBUTION_ACTIVATION_ENABLED)'));
   assert.ok(cli.indexOf('runtime.activateAttribution({') > cli.indexOf('loadApprovedAttributionDeploymentFile('));
