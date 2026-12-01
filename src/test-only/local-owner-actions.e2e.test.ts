@@ -94,6 +94,21 @@ test('owner can choose a payment method and upload one idempotent expense receip
     }
   });
 
+  await t.test('each public Quote item keeps its number, dimensions, accessories and amount in one card', async () => {
+    const html = await (await fetch(`${origin}${fixture.urls.share}`)).text();
+    const cards = [...html.matchAll(/<tbody class="quote-item-card" aria-label="Item (\d+)">([\s\S]*?)<\/tbody>/g)];
+    assert.deepEqual(cards.map(card => card[1]), ['1', '2', '3', '4']);
+    for (const [, number, content] of cards) {
+      assert.match(content, new RegExp(`class="item-cell-index" data-label="#">${number}</td>`));
+      assert.match(content, /class="item-cell-dimension"/);
+      assert.match(content, /class="item-sub-accessories"/);
+      assert.match(content, /class="item-sub-amount"/);
+    }
+    assert.match(html, /class="material-mobile">全線採用 5MM 高清亞加力厚板/);
+    const invoice = await (await fetch(`${origin}${fixture.urls.invoice}`)).text();
+    assert.doesNotMatch(invoice, /<tbody class="quote-item-card"/);
+  });
+
   const unauthenticated = await fetch(`${origin}/quotes`, { redirect: 'manual' });
   assert.equal(unauthenticated.status, 303);
   const login = await fetch(`${origin}/login`, {
@@ -134,7 +149,11 @@ test('owner can choose a payment method and upload one idempotent expense receip
     assert.equal((await fetch(`${origin}${route}`, { redirect: 'manual' })).status, 303);
     assert.equal((await fetch(`${origin}${route}/preview`, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
     const html = await (await fetch(`${origin}${route}`, { headers: { Cookie: cookie } })).text();
-    const config = JSON.parse(capture(html, /var config=(\{.*?\}),form=/, 'edit config'));
+    const config = JSON.parse(capture(html, /var quoteEditConfig = (\{[^\n]*\});/, 'edit config'));
+    assert.match(html, /id="quoteForm"/);
+    assert.match(html, /id="itemsBody"/);
+    assert.match(html, /f-accessory-group/);
+    assert.doesNotMatch(html, /id="quoteEditForm"|edit-grid/);
     for (const match of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) new vm.Script(match[1]);
     assert.ok(html.includes('中國運費、香港運費、利潤及原本優惠保持不變'));
     const body = {
@@ -179,8 +198,9 @@ test('owner can choose a payment method and upload one idempotent expense receip
     assert.equal((await confirm(plan.confirmationId)).status, 200);
     const newHtml = await (await fetch(`${origin}${route}`, { headers: { Cookie: cookie } })).text();
     assert.ok(!newHtml.includes('<script>unsafe()</script>'));
-    assert.ok(newHtml.includes('&lt;script&gt;unsafe()&lt;/script&gt;'));
-    const fresh = JSON.parse(capture(newHtml, /var config=(\{.*?\}),form=/, 'fresh config'));
+    assert.ok(!newHtml.includes('<script>unsafe()</script>'));
+    assert.ok(newHtml.includes('\\u003cscript>unsafe()\\u003c/script>'));
+    const fresh = JSON.parse(capture(newHtml, /var quoteEditConfig = (\{[^\n]*\});/, 'fresh config'));
     const freshResponse = await preview({ ...body, snapshot: fresh.snapshot });
     assert.equal(freshResponse.status, 200);
     const freshPlan = await freshResponse.json() as { confirmationId: string };
@@ -211,7 +231,7 @@ test('owner can choose a payment method and upload one idempotent expense receip
     } }]))[0];
     const route = `/admin/quote/${quote.id}/edit`;
     const html = await (await fetch(`${origin}${route}`, { headers: { Cookie: cookie } })).text();
-    const config = JSON.parse(capture(html, /var config=(\{.*?\}),form=/, 'outer edit config'));
+    const config = JSON.parse(capture(html, /var quoteEditConfig = (\{[^\n]*\});/, 'outer edit config'));
     const headers = { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json', Accept: 'application/json', 'x-csrf-token': config.csrf };
     const preview = await fetch(`${origin}${route}/preview`, { method: 'POST', headers, body: JSON.stringify({
       snapshot: config.snapshot, items: [{ outerL: '30', outerD: '31', outerH: '44.6', qty: '1' }], notes: 'Outer size edited', quoteLanguage: '中文', validUntil: '',

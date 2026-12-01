@@ -189,6 +189,10 @@ test('public Quote uses a mobile card layout without removing the desktop table 
     'class="item-cell-type" data-label="${L.itemType}"',
     'class="item-cell-for" data-label="${L.forWhat}"',
     'class="item-sub-accessories"',
+    'class="quote-item-card" aria-label="Item ${idx + 1}"',
+    'border: 3px solid #a95318;',
+    '.quote-items-table .item-main-row .item-cell-index {',
+    '全線採用 5MM 高清亞加力厚板',
     '.quote-items-table .quotation-image img { width: 100%; max-width: 420px; }',
   ]) assert.ok(source.includes(required), `missing mobile Quote layout safeguard: ${required}`);
 });
@@ -298,7 +302,7 @@ test('new Quote persistence links a purchase-cycle Inquiry on the first write', 
 });
 
 test('Create Quote makes an Inquiry multi-Quote history visible before selection', () => {
-  const start = source.indexOf("app.get('/quote/create', requireAdmin,");
+  const start = source.indexOf('const renderQuoteForm = async');
   const end = source.indexOf("app.post('/quote/create'", start);
   assert.ok(start >= 0 && end > start, 'Create Quote route must exist');
   const route = source.slice(start, end);
