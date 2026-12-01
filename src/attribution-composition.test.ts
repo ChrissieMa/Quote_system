@@ -360,15 +360,15 @@ test('proof-key reader refuses symlinks, wide modes, nonregular and unbounded in
   }
 });
 
-test('Notes release preserves Production-disabled gates and loads durable inputs only inside the gate', () => {
+test('Quote editor release preserves Production-disabled gates and loads durable inputs only inside the gate', () => {
   const source = fs.readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
   const start = source.indexOf('if (require.main === module)');
   const cli = source.slice(start);
   const normalized = source.replace('const ATTRIBUTION_ACTIVATION_ENABLED = true;', 'const ATTRIBUTION_ACTIVATION_ENABLED = false;').replace('const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = true;', 'const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = false;');
   assert.ok(cli.includes('const ATTRIBUTION_ACTIVATION_ENABLED = false;'));
   assert.ok(cli.includes('const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = false;'));
-  // Reviewed Notes fix; retain the deployed 311d07f disabled gates and unchanged gate bodies.
-  assert.equal(createHash('sha256').update(normalized).digest('hex'), 'c0480f2ff54e1f56dbcde7a48276031e02aa3b53b62c00fed6af0e81e4e6a634');
+  // Reviewed Quote editor, stair guidance and Inquiry sorting; activation code stays unchanged.
+  assert.equal(createHash('sha256').update(normalized).digest('hex'), 'd1c0966370a6beb90c2e4746a886c9c7b85b377ee9114aa844d1af7e3ea6ce04');
   assert.ok(cli.includes('if (ATTRIBUTION_ACTIVATION_ENABLED) {'));
   assert.ok(cli.indexOf('loadApprovedAttributionDeploymentFile(') > cli.indexOf('if (ATTRIBUTION_ACTIVATION_ENABLED)'));
   assert.ok(cli.indexOf('runtime.activateAttribution({') > cli.indexOf('loadApprovedAttributionDeploymentFile('));
