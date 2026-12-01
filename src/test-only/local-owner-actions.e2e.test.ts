@@ -35,13 +35,14 @@ test('owner can choose a payment method and upload one idempotent expense receip
       branding: { enabled: false, style: 'none' }, show_dimensions: true, show_price: false,
     },
   }));
+  const fixture = createLocalQuoteFixtureWithOptions({ pngPath, metadataPath: jsonPath });
   const runtime = createQuoteApp({
     environment: {
       NODE_ENV: 'test', PUBLIC_BASE_URL: 'http://127.0.0.1',
       QUOTATION_IMAGE_ENABLED: '0', ADMIN_USERNAME: 'lks',
       ADMIN_PASSWORD: 'test-password', SESSION_SECRET: 's'.repeat(64),
     },
-    localFixture: createLocalQuoteFixtureWithOptions({ pngPath, metadataPath: jsonPath }),
+    localFixture: fixture,
   });
   const server = runtime.app.listen(0, '127.0.0.1');
   t.after(async () => {
@@ -53,6 +54,42 @@ test('owner can choose a payment method and upload one idempotent expense receip
     server.once('error', reject);
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  await t.test('public English Quote renders saved custom Notes with escaping and line breaks', async () => {
+    const quoteTable = fixture.base('Quotes');
+    const quote = (await quoteTable.select().firstPage())[0];
+    const original = { ...quote.fields };
+    const customNotes = 'International shipping costs are not included in this quotation.\n\nPremium 5mm Crystal-Clear Acrylic\n<script>unsafe()</script>';
+    try {
+      await quoteTable.update([{ id: quote.id, fields: { 'Quote Language': 'English', Notes: customNotes } }]);
+      const response = await fetch(`${origin}${fixture.urls.share}`);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      assert.ok(html.includes('International shipping costs are not included in this quotation.'));
+      assert.ok(html.includes('Premium 5mm Crystal-Clear Acrylic'));
+      assert.ok(html.includes('&lt;script&gt;unsafe()&lt;/script&gt;'));
+      assert.ok(!html.includes('<script>unsafe()</script>'));
+      assert.ok(!html.includes('All offers are only valid after liking our Facebook Page'));
+      assert.match(html, /quotation\.<br\s*\/?><br\s*\/?>Premium/);
+
+      await quoteTable.update([{ id: quote.id, fields: { 'Quote Language': '中文', Notes: '自訂備註：海外運費另計' } }]);
+      assert.ok((await (await fetch(`${origin}${fixture.urls.share}`)).text()).includes('自訂備註：海外運費另計'));
+
+      await quoteTable.update([{ id: quote.id, fields: { 'Quote Language': 'English', Notes: '' } }]);
+      assert.ok(!(await (await fetch(`${origin}${fixture.urls.share}`)).text()).includes('<div class="section-title">Notes</div>'));
+
+      const defaultNotes = `💡 所有優惠必須 Like Facebook Page 並分享指定 Post 才能享有優惠💡
+
+🤏🏻 全港少數採用 5MM 高清厚板製作展示盒及展示櫃 🤏🏻
+💫 購買任何展示盒或展示櫃，附送趟門或一體磁吸結構。💫
+➕ 加購優惠 ➕ 如加購背景或刻字，即免費設計及修圖。
+💡 獨立燈板 💡 獨立燈板與展示盒分體設計，方便日後升級成疊高展示櫃，燈板亦可靈活轉為上燈或下燈 🚪`;
+      await quoteTable.update([{ id: quote.id, fields: { Notes: defaultNotes } }]);
+      assert.ok((await (await fetch(`${origin}${fixture.urls.share}`)).text()).includes('All offers are only valid after liking our Facebook Page'));
+    } finally {
+      await quoteTable.update([{ id: quote.id, fields: original }]);
+    }
+  });
 
   const unauthenticated = await fetch(`${origin}/quotes`, { redirect: 'manual' });
   assert.equal(unauthenticated.status, 303);

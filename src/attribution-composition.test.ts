@@ -366,7 +366,8 @@ test('activation candidate has the exact reviewed two-gate boolean variant and l
   const cli = source.slice(start);
   const normalized = source.replace('const ATTRIBUTION_ACTIVATION_ENABLED = true;', 'const ATTRIBUTION_ACTIVATION_ENABLED = false;').replace('const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = true;', 'const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = false;');
   assert.ok(cli.includes('const ATTRIBUTION_ACTIVATION_ENABLED = true;'));
-  assert.equal(createHash('sha256').update(normalized).digest('hex'), '5ebee354f4df55252e3978b47643498e2a511af0ae51c9485a552374299d3ebb');
+  // Reviewed Notes-only rendering fix; both activation gate bodies are unchanged.
+  assert.equal(createHash('sha256').update(normalized).digest('hex'), 'c0480f2ff54e1f56dbcde7a48276031e02aa3b53b62c00fed6af0e81e4e6a634');
   assert.ok(cli.includes('if (ATTRIBUTION_ACTIVATION_ENABLED) {'));
   assert.ok(cli.indexOf('loadApprovedAttributionDeploymentFile(') > cli.indexOf('if (ATTRIBUTION_ACTIVATION_ENABLED)'));
   assert.ok(cli.indexOf('runtime.activateAttribution({') > cli.indexOf('loadApprovedAttributionDeploymentFile('));
