@@ -7324,6 +7324,10 @@ app.get(['/quote/:token', '/q/:token'], async (req: Request, res: Response) => {
     const status = (quote['Status'] as string) || 'Draft';
     const quoteLanguage = ((quote['Quote Language'] as string) || '中文') === 'English' ? 'English' : '中文';
     const isEnglish = quoteLanguage === 'English';
+    const storedNotes = String(quote['Notes'] || '');
+    const displayedNotes = isEnglish && storedNotes.trim() === DEFAULT_QUOTE_NOTES.trim()
+      ? DEFAULT_QUOTE_NOTES_EN
+      : storedNotes;
     const L = {
       quoteTitle: isEnglish ? 'Quotation' : '報價單',
       quoteSubTitle: isEnglish ? '' : 'Quotation',
@@ -7520,7 +7524,7 @@ app.get(['/quote/:token', '/q/:token'], async (req: Request, res: Response) => {
             <div class="row total-row"><span>${L.total}</span><span>$${Math.ceil(total)}</span></div>
           </div>
 
-          ${quote['Notes'] ? `<div class="section" style="margin-top:16px;"><div class="section-title">${L.notes}</div><p style="font-size:14px;">${nl2br(isEnglish ? DEFAULT_QUOTE_NOTES_EN : String(quote['Notes'] || ''))}</p></div>` : ''}
+          ${displayedNotes ? `<div class="section" style="margin-top:16px;"><div class="section-title">${L.notes}</div><p style="font-size:14px;">${nl2br(displayedNotes)}</p></div>` : ''}
           ${renderQuoteResourceLinks(isEnglish)}
           ${quote['Terms and Conditions'] ? `<div class="section"><div class="section-title">${L.terms}</div><p style="font-size:13px;color:#374151;">${nl2br(isEnglish ? DEFAULT_TERMS_EN : String(quote['Terms and Conditions'] || ''))}</p></div>` : ''}
 
@@ -10023,9 +10027,9 @@ if (require.main === module) {
   activeAttributionConfiguration = runtime.configureAttribution;
   // Preparation may align runtime/config only. Production remains literal-disabled
   // until a separate, explicit activation approval changes this exact boolean.
-  const ATTRIBUTION_ACTIVATION_ENABLED = true;
+  const ATTRIBUTION_ACTIVATION_ENABLED = false;
   // Separate literal gate: no probe route or plan read in the normal release.
-  const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = true;
+  const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = false;
   if (ATTRIBUTION_ACTIVATION_ENABLED) {
     try {
       const approvedDeployment = loadApprovedAttributionDeploymentFile(
