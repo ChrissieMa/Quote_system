@@ -13,7 +13,7 @@ export const quoteEditSnapshot = (fields: Fields): string => crypto.createHash('
   .update(JSON.stringify(Object.fromEntries(Object.entries(fields).sort(([a], [b]) => a.localeCompare(b)))))
   .digest('hex');
 
-const itemFields = ['forWhat', 'description', 'interL', 'interD', 'interH', 'outerL', 'outerD', 'outerH', 'noOfLevels', 'levelHeights', 'qty'];
+const itemFields = ['itemType', 'dimensionBasis', 'forWhat', 'description', 'interL', 'interD', 'interH', 'outerL', 'outerD', 'outerH', 'noOfLevels', 'levelHeights', 'qty'];
 export const quoteEditorInput = (fields: Fields, body: any): Fields => {
   if (!isEditableDraft(fields)) throw new Error('只可修改未轉 Invoice 嘅 Draft 報價。');
   const original: Fields[] = JSON.parse(String(fields['Quote Items JSON'] || '[]'));
@@ -31,13 +31,13 @@ export const quoteEditorInput = (fields: Fields, body: any): Fields => {
     throw new Error('有效日期不正確。');
   }
   return {
-    promotionType: fields['Promotion / Offer Type'] || '',
-    discountType: fields['Discount Type'] || '無折扣',
-    discountMultiplier: fields['Discount Multiplier'] ?? '',
-    discountAmountHkd: fields['Discount Amount HKD'] || 0,
+    promotionType: body.promotionType === undefined ? fields['Promotion / Offer Type'] || '' : text(body.promotionType, 100),
+    discountType: body.discountType === undefined ? fields['Discount Type'] || '無折扣' : text(body.discountType, 100),
+    discountMultiplier: body.discountMultiplier === undefined ? fields['Discount Multiplier'] ?? '' : text(body.discountMultiplier, 100),
+    discountAmountHkd: body.discountAmountHkd === undefined ? fields['Discount Amount HKD'] || 0 : text(body.discountAmountHkd, 100),
     deliveryChargeMode: fields['Delivery Charge Mode'] || '已包本地送貨',
-    deliveryOfferReason: fields['Delivery Offer Reason'] || '',
-    notes: text(body.notes, 30000), terms: String(fields['Terms and Conditions'] || ''), quoteLanguage: language, validUntil,
+    deliveryOfferReason: body.deliveryOfferReason === undefined ? fields['Delivery Offer Reason'] || '' : text(body.deliveryOfferReason, 100),
+    notes: text(body.notes, 30000), terms: body.terms === undefined ? String(fields['Terms and Conditions'] || '') : text(body.terms, 30000), quoteLanguage: language, validUntil,
     items: original.map((item, index) => {
       const submitted = body.items[index];
       if (!submitted || typeof submitted !== 'object') throw new Error('項目格式不正確。');
@@ -45,12 +45,38 @@ export const quoteEditorInput = (fields: Fields, body: any): Fields => {
       for (const key of itemFields) {
         if (submitted[key] !== undefined) edited[key] = text(submitted[key], ['description', 'levelHeights'].includes(key) ? 5000 : 500);
       }
+      if (edited.itemType !== item.itemType && !['Display box 展示盒', 'Display Case 疊高展示櫃', '階梯', '單塊燈板', '單塊板件'].includes(edited.itemType)) throw new Error('產品類型不正確。');
+      if (submitted.dimensionBasis !== undefined && !['內尺寸為準', '外尺寸為準'].includes(edited.dimensionBasis)) throw new Error('尺寸基準不正確。');
+      const names = (value: any, limit: number) => {
+        if (!Array.isArray(value) || value.length > limit) throw new Error('配件格式不正確。');
+        return value.map(name => text(name, 200));
+      };
+      if (submitted.accessories !== undefined) edited.accessories = names(submitted.accessories, 100);
+      if (submitted.accessoryQty !== undefined) {
+        const quantities = submitted.accessoryQty;
+        if (!quantities || typeof quantities !== 'object' || Array.isArray(quantities) || Object.keys(quantities).length > 100) throw new Error('配件數量格式不正確。');
+        edited.accessoryQty = Object.fromEntries(Object.entries(quantities).map(([name, value]) => {
+          const quantity = Number(value);
+          if (name.length > 200 || !Number.isInteger(quantity) || quantity < 0 || quantity > 100) throw new Error('配件數量不正確。');
+          return [name, quantity];
+        }));
+      }
+      if (submitted.customAccessories !== undefined) {
+        if (!Array.isArray(submitted.customAccessories) || submitted.customAccessories.length > 10) throw new Error('自訂配件格式不正確。');
+        edited.customAccessories = submitted.customAccessories.map((entry: any) => {
+          const amountHkd = Number(entry?.amountHkd);
+          if (!Number.isFinite(amountHkd) || amountHkd < 0 || amountHkd > 1_000_000) throw new Error('自訂配件價錢不正確。');
+          return { name: text(entry?.name, 80), amountHkd };
+        });
+      }
       // Freight and profit are row totals. Always take them from the saved Quote,
       // never the browser, even when dimensions or QTY are changed.
       edited.freight = item.freight || 0;
       edited.hongKongDelivery = item.hongKongDelivery ?? item.deliveryCostReserve ?? 0;
       edited.profit = item.profit || 0;
-      edited.optionalAddonSelections = (Array.isArray(item.optionalAddons) ? item.optionalAddons : []).map((addon: any) => addon.name);
+      edited.optionalAddonSelections = submitted.optionalAddonSelections === undefined
+        ? (Array.isArray(item.optionalAddons) ? item.optionalAddons : []).map((addon: any) => addon.name)
+        : names(submitted.optionalAddonSelections, 30);
       return edited;
     }),
   };

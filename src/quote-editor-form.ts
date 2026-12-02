@@ -6,8 +6,15 @@ const sharedQuoteEditorClient = (config: any): void => {
   let revision = 0;
   let pending = '';
   const priceFields: Record<string, string> = { interL: '.f-il', interD: '.f-id', interH: '.f-ih', outerL: '.f-ol', outerD: '.f-od', outerH: '.f-oh', noOfLevels: '.f-lv', levelHeights: '.f-lh', qty: '.f-qty' };
-  const initialInputs: Record<string, string>[] = [];
-  const readPrices = (row: any) => Object.fromEntries(Object.entries(priceFields).map(([key, selector]) => [key, String(row.querySelector(selector)?.value ?? '')]));
+  const initialInputs: string[] = [];
+  const readPrices = (row: any) => JSON.stringify({
+    ...Object.fromEntries(Object.entries(priceFields).map(([key, selector]) => [key, String(row.querySelector(selector)?.value ?? '')])),
+    itemType: row.querySelector('.f-type').value,
+    dimensionBasis: row.querySelector('.f-dimension-basis:checked')?.value || '',
+    panelFace: row.querySelector('.f-type').value === '單塊板件' ? row.querySelector('.f-panel-face').value : '',
+    accessories: w.getAccessories(row), accessoryQty: w.getAccessoryQtyMap(row),
+    customAccessories: w.getCustomAccessories(row), optionalAddonSelections: w.getOptionalAddonSelections(row),
+  });
   const value = (selector: string, input: any) => {
     const el = doc.querySelector(selector);
     if (!el) return;
@@ -18,7 +25,7 @@ const sharedQuoteEditorClient = (config: any): void => {
     el.value = text;
   };
   const changed = (row: any, index: number) => {
-    return Object.entries(priceFields).some(([key, selector]) => String(row.querySelector(selector)?.value ?? '') !== String((initialInputs[index] || config.items[index])[key] ?? ''));
+    return initialInputs[index] !== undefined && readPrices(row) !== initialInputs[index];
   };
   const send = async (suffix: string, body: any) => {
     const response = await fetch(config.path + suffix, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'x-csrf-token': config.csrf }, body: JSON.stringify(body) });
@@ -50,7 +57,9 @@ const sharedQuoteEditorClient = (config: any): void => {
     const rows = Array.from(doc.querySelectorAll('#itemsBody tr')) as any[];
     rows.forEach((row, index) => {
       const item = config.items[index];
-      row.querySelector('.f-type').value = item.itemType;
+      const typeSelect = row.querySelector('.f-type');
+      if (!Array.from(typeSelect.options).some((option: any) => option.value === item.itemType)) typeSelect.add(new Option(item.itemType, item.itemType));
+      typeSelect.value = item.itemType;
       row.setAttribute('data-item-type', item.itemType);
       w.updateStandaloneItemEditor(row);
       const fields: Record<string, string> = { forWhat: '.f-for', interL: '.f-il', interD: '.f-id', interH: '.f-ih', outerL: '.f-ol', outerD: '.f-od', outerH: '.f-oh', noOfLevels: '.f-lv', levelHeights: '.f-lh', qty: '.f-qty', description: '.f-desc', freight: '.f-freight', hongKongDelivery: '.f-hk-delivery', profit: '.f-profit' };
@@ -59,6 +68,28 @@ const sharedQuoteEditorClient = (config: any): void => {
       row.querySelector('.f-panel-face').value = item.forWhat || '';
       w.updateLevelHeightEditor(row);
       row.querySelectorAll('.f-acc-wrap input[type=checkbox]').forEach((input: any) => { input.checked = Boolean(item.accessoryQty[input.value]); });
+      // Keep saved legacy choices editable instead of silently dropping options
+      // that are no longer offered on brand-new Quotes.
+      const known = new Set(Array.from(row.querySelectorAll('.f-acc-wrap input[type=checkbox],.f-acc-qty,.f-integrated-rgb-select option')).map((input: any) => input.getAttribute('data-name') || input.value));
+      const legacy = Object.entries(item.accessoryQty).filter(([name, qty]) => Number(qty) > 0 && !known.has(name));
+      if (legacy.length) {
+        const group = doc.createElement('details'); group.className = 'f-accessory-group';
+        const summary = doc.createElement('summary'); summary.textContent = '原有配件'; group.appendChild(summary);
+        const body = doc.createElement('div'); body.className = 'f-acc-wrap f-accessory-group-body'; group.appendChild(body);
+        legacy.forEach(([name, qty]) => {
+          const label = doc.createElement('label'); label.textContent = name + ' ';
+          const input = doc.createElement('input');
+          if (Number(qty) === 1) {
+            input.type = 'checkbox'; input.value = name; input.checked = true;
+            if (name === '磁石門') {
+              input.className = 'f-door-option';
+              input.addEventListener('change', () => { if (input.checked) row.querySelectorAll('.f-door-option').forEach((other: any) => { if (other !== input) other.checked = false; }); });
+            }
+          } else { input.type = 'number'; input.className = 'f-acc-qty'; input.setAttribute('data-name', name); input.min = '0'; input.value = String(qty); }
+          label.appendChild(input); body.appendChild(label);
+        });
+        row.querySelector('.f-accessories-editor').appendChild(group);
+      }
       w.updateAccessoryEditor(row);
       row.querySelectorAll('.f-acc-qty').forEach((input: any) => { input.value = String(item.accessoryQty[input.getAttribute('data-name')] || 0); });
       const integrated = Boolean(item.accessoryQty['一體磁吸結構']);
@@ -75,28 +106,32 @@ const sharedQuoteEditorClient = (config: any): void => {
         entry.querySelector('.f-custom-accessory-name').value = accessory.name;
         entry.querySelector('.f-custom-accessory-price').value = accessory.amountHkd;
       });
-      if (item.itemType === 'Display box 展示盒' && item.dimensionBasis === '外尺寸為準') {
-        row.setAttribute('data-edit-outer-basis', 'true');
-        ['.f-il', '.f-id', '.f-ih'].forEach(selector => { row.querySelector(selector).readOnly = true; });
-        const deriveInner = () => {
+      const syncDimensionBasis = () => {
+        const outerBased = row.querySelector('.f-type').value === 'Display box 展示盒'
+          && row.querySelector('.f-dimension-basis:checked')?.value === '外尺寸為準';
+        row.setAttribute('data-edit-outer-basis', String(outerBased));
+        ['.f-il', '.f-id', '.f-ih'].forEach(selector => { row.querySelector(selector).readOnly = outerBased; });
+        if (outerBased) {
+          const increase = w.getOuterDimensionIncrease(row);
+          const increments: any = { L: increase.outerLengthIncrease, D: increase.outerDepthIncrease, H: increase.outerHeightIncrease };
           ['L', 'D', 'H'].forEach(axis => {
             const outer = Number(row.querySelector('.f-o' + axis.toLowerCase()).value);
-            row.querySelector('.f-i' + axis.toLowerCase()).value = outer > 0 ? String(Number((outer - item.outerIncrements[axis]).toFixed(6))) : '';
+            row.querySelector('.f-i' + axis.toLowerCase()).value = outer > 0 ? String(Number((outer - increments[axis]).toFixed(6))) : '';
           });
-          w.recalcSubtotal();
-        };
-        ['.f-ol', '.f-od', '.f-oh'].forEach(selector => { row.querySelector(selector).addEventListener('input', deriveInner); row.querySelector(selector).addEventListener('change', deriveInner); });
-      }
+        }
+        w.updateOuterDimensions(row);
+      };
+      syncDimensionBasis();
+      ['input', 'change'].forEach(event => row.addEventListener(event, () => { syncDimensionBasis(); w.recalcSubtotal(); }));
       w.updateOuterDimensionMode(row);
       w.updateOuterDimensions(row);
       initialInputs[index] = readPrices(row);
       row.querySelector('.f-amt').readOnly = true;
       row.querySelectorAll('.f-freight,.f-hk-delivery,.f-profit').forEach((input: any) => { input.readOnly = true; });
-      row.querySelectorAll('.f-type,.f-panel-face,.f-dimension-basis,.f-accessories-editor input,.f-accessories-editor select,.f-accessories-editor button').forEach((input: any) => { input.disabled = true; });
       row.querySelector('[onclick="removeRow(this)"]').style.display = 'none';
     });
-    ['[name=contactName]', '[name=phone]', '[name=contactHandle]', '[name=terms]'].forEach(selector => { doc.querySelector(selector).readOnly = true; });
-    ['[name=contactMethod]', '#quoteSourceChannel', '#campaignSourceDetail', '#inquiryRecordId', '#performanceMonthRecordId', '#promotionType', '#discountType', '#discountMultiplier', '#discountAmountHkd', '#deliveryChargeMode', '#deliveryOfferReason'].forEach(selector => { doc.querySelector(selector).disabled = true; });
+    ['[name=contactName]', '[name=phone]', '[name=contactHandle]'].forEach(selector => { doc.querySelector(selector).readOnly = true; });
+    ['[name=contactMethod]', '#quoteSourceChannel', '#campaignSourceDetail', '#inquiryRecordId', '#performanceMonthRecordId', '#deliveryChargeMode'].forEach(selector => { doc.querySelector(selector).disabled = true; });
     const search = doc.getElementById('customerSearchInput');
     if (search) search.closest('.section').style.display = 'none';
     form.querySelector('[onclick="addRow()"]').style.display = 'none';
@@ -111,6 +146,7 @@ const sharedQuoteEditorClient = (config: any): void => {
         doc.getElementById('quoteEditMessage').textContent = '已儲存，原本報價連結維持不變。';
         form.querySelectorAll('input,select,textarea,button').forEach((input: any) => { input.disabled = true; });
         button.style.display = 'none';
+        doc.getElementById('quoteEditContinue').style.display = 'inline-block';
       } catch (error: any) { doc.getElementById('quoteEditMessage').textContent = error.message; button.disabled = false; }
     });
   };
@@ -122,8 +158,12 @@ const sharedQuoteEditorClient = (config: any): void => {
       // Shared controls normalize legacy heights and derived dimensions on load.
       // A text-only edit must send the saved specifications, not that formatting.
       const rows = Array.from(doc.querySelectorAll('#itemsBody tr'));
-      payload.items = payload.items.map((item: any, index: number) => changed(rows[index], index) ? item : {
-        ...item, ...Object.fromEntries(Object.keys(priceFields).map(key => [key, String(config.items[index][key] ?? '')])),
+      payload.items = payload.items.map((item: any, index: number) => {
+        if (changed(rows[index], index)) return item;
+        const preserved = { ...item };
+        [...Object.keys(priceFields), 'itemType', 'dimensionBasis', 'accessories', 'accessoryQty', 'customAccessories', 'optionalAddonSelections'].forEach(key => { delete preserved[key]; });
+        return { ...preserved, ...Object.fromEntries(Object.entries(config.items[index].savedPricing).map(([key, value]) =>
+          [key, value !== null && typeof value === 'object' ? value : String(value ?? '')])) };
       });
       const data = await send('/preview', { ...payload, snapshot: config.snapshot });
       if (requested !== revision) return;
