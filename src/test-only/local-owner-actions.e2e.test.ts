@@ -10,6 +10,7 @@ import { AddressInfo } from 'node:net';
 import { createQuoteApp } from '../index';
 import { createLocalQuoteFixtureWithOptions } from './local-quote-fixture';
 import { isFulfilmentOnlyReissue } from '../reissue-items';
+import { formatDeterministicPublicToken } from '../security';
 
 const capture = (html: string, pattern: RegExp, label: string): string => {
   const value = html.match(pattern)?.[1];
@@ -179,7 +180,7 @@ test('owner can choose a payment method and upload one idempotent expense receip
     assert.match(html, /f-accessory-group/);
     assert.doesNotMatch(html, /id="quoteEditForm"|edit-grid/);
     for (const match of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) new vm.Script(match[1]);
-    assert.ok(html.includes('中國運費、香港運費、利潤及原本優惠保持不變'));
+    assert.ok(html.includes('中國運費、香港運費及利潤保留原數'));
     const body = {
       snapshot: config.snapshot,
       items: [{ outerL: '50', outerD: '14', outerH: '6', noOfLevels: '2', qty: '1', description: 'Changed size',
@@ -218,7 +219,7 @@ test('owner can choose a payment method and upload one idempotent expense receip
     assert.equal(created.fields['Public Token'], 'synthetic-edit-link-unchanged');
     assert.equal(created.fields['Contact Name'], 'SYNTHETIC OWNER EDIT');
     assert.equal(created.fields.Total, 130);
-    assert.equal(created.fields['Terms and Conditions'], 'Original terms', 'unexposed fields must remain unchanged');
+    assert.equal(created.fields['Terms and Conditions'], 'Edited terms');
     assert.equal((await confirm(plan.confirmationId)).status, 200);
     const newHtml = await (await fetch(`${origin}${route}`, { headers: { Cookie: cookie } })).text();
     assert.ok(!newHtml.includes('<script>unsafe()</script>'));
@@ -268,6 +269,60 @@ test('owner can choose a payment method and upload one idempotent expense receip
     assert.deepEqual([changed.interL, changed.interD, changed.interH], ['29', '30', '40']);
     assert.deepEqual([changed.freight, changed.hongKongDelivery, changed.profit], [99, 88, 77]);
     assert.equal(changed.quotation_image, undefined, 'old-size image must not remain attached');
+  });
+
+  await t.test('Draft owner saves changed accessories, custom extras, add-ons, discounts and product type', async () => {
+    const table = fixture.base('Quotes');
+    const publicToken = formatDeterministicPublicToken(Date.UTC(2026, 11, 2), Buffer.alloc(32, 21));
+    const initial = { ...calculatePilotItem({ itemType: 'Display box 展示盒', innerDimensions: { length: 27, depth: 27, height: 36 },
+      accessories: { '趟門': 1 }, quantity: 1, chinaFreight: 99, hongKongDelivery: 88, profit: 77 }),
+      dimensionBasis: '內尺寸為準', item_id: 'f52bc5b0-dad1-4d9c-9fbc-75983ed3cd10' };
+    const quote = (await table.create([{ fields: { 'Quote Number': 'QT-2026-9021', Status: 'Draft', 'Public Token': publicToken,
+      'Quote Items JSON': JSON.stringify([initial]), 'Sub Total': initial.amount, Total: Math.ceil(initial.amount),
+      'Discount Type': '無折扣', Notes: '', 'Terms and Conditions': '', 'Quote Language': 'English' } }]))[0];
+    const route = `/admin/quote/${quote.id}/edit`;
+    const seed = async () => JSON.parse(capture(await (await fetch(`${origin}${route}`, { headers: { Cookie: cookie } })).text(), /var quoteEditConfig = (\{[^\n]*\});/, 'editable Quote seed'));
+    const save = async (body: any) => {
+      const config = await seed();
+      const headers = { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json', 'x-csrf-token': config.csrf };
+      const response = await fetch(`${origin}${route}/preview`, { method: 'POST', headers, body: JSON.stringify({ notes: '', quoteLanguage: 'English', validUntil: '', ...body, snapshot: config.snapshot }) });
+      assert.equal(response.status, 200, await response.clone().text());
+      const plan = await response.json();
+      const confirmed = await fetch(`${origin}${route}/confirm`, { method: 'POST', headers, body: JSON.stringify(plan) });
+      assert.equal(confirmed.status, 200, await confirmed.clone().text());
+      return JSON.parse(String(quote.fields['Quote Items JSON']))[0];
+    };
+    const extras = { '一體磁吸結構': 1, '彩燈｜獨立上燈板': 1, '背板圖片': 1 };
+    const expected = calculatePilotItem({ itemType: 'Display box 展示盒', innerDimensions: { length: 27, depth: 27, height: 36 }, accessories: extras,
+      customAccessories: [{ name: 'Synthetic free extra', amountHkd: 0 }], quantity: 1, chinaFreight: 99, hongKongDelivery: 88, profit: 77 });
+    let item = await save({ items: [{ itemType: initial.itemType, dimensionBasis: '內尺寸為準', interL: '27', interD: '27', interH: '36', qty: '1', accessories: ['一體磁吸結構'], accessoryQty: extras, customAccessories: [{ name: 'Synthetic free extra', amountHkd: 0 }], optionalAddonSelections: ['右板鏡面'] }],
+      promotionType: '舊客戶優惠', discountType: '指定金額扣減', discountMultiplier: '', discountAmountHkd: '25', deliveryOfferReason: '', terms: 'Synthetic editable English terms <script>unsafe()</script>' });
+    assert.equal(item.item_id, initial.item_id);
+    assert.equal(item.amount, expected.amount);
+    assert.deepEqual([item.outerL, item.outerD, item.outerH], ['28', '28', '38.3']);
+    assert.deepEqual([item.freight, item.hongKongDelivery, item.profit], [99, 88, 77]);
+    assert.equal(item.optionalAddons[0].name, '右板鏡面');
+    assert.equal(quote.fields.Total, Math.ceil(expected.amount - 25));
+    assert.equal(quote.fields['Discount Amount HKD'], 25);
+    const publicHtml = await (await fetch(`${origin}/q/${publicToken}`)).text();
+    assert.match(publicHtml, /Synthetic editable English terms &lt;script&gt;unsafe\(\)&lt;\/script&gt;/);
+    const panel = calculatePilotItem({ itemType: '單塊板件', forWhat: '左板', innerDimensions: {}, outerDimensions: { length: 30, depth: 20, height: 25 }, quantity: 1,
+      chinaFreight: 99, hongKongDelivery: 88, profit: 77 });
+    item = await save({ items: [{ itemType: '單塊板件', forWhat: '左板', dimensionBasis: '外尺寸為準', outerL: '30', outerD: '20', outerH: '25', qty: '1',
+      accessories: [], accessoryQty: {}, customAccessories: [], optionalAddonSelections: [] }] });
+    assert.equal(item.itemType, '單塊板件');
+    assert.equal(item.forWhat, '左板');
+    assert.equal(item.amount, panel.amount);
+    assert.equal(item.item_id, initial.item_id);
+    const config = await seed();
+    const invalid = await fetch(`${origin}${route}/preview`, { method: 'POST', headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json', 'x-csrf-token': config.csrf },
+      body: JSON.stringify({ snapshot: config.snapshot, items: [{ accessoryQty: { '背燈': -1 } }], notes: '', quoteLanguage: 'English', validUntil: '' }) });
+    assert.equal(invalid.status, 409);
+    // An offer-only edit keeps a manually agreed product amount instead of repricing it.
+    await table.update([{ id: quote.id, fields: { 'Quote Items JSON': JSON.stringify([{ ...item, amount: 777 }]), 'Sub Total': 777, Total: 752 } }]);
+    item = await save({ items: [{}], promotionType: '舊客戶優惠', discountType: '指定金額扣減', discountMultiplier: '', discountAmountHkd: '30' });
+    assert.equal(item.amount, 777);
+    assert.equal(quote.fields.Total, 747);
   });
 
   const quotesHtml = await (await fetch(`${origin}/quotes`, { headers: { Cookie: cookie } })).text();

@@ -4701,14 +4701,23 @@ installQuoteEditor({
   lifecycleLock: quoteLifecycleLock, itemsLock: quoteItemsMutationLock,
   calculate(fields, raw) {
     const original = parseQuoteItems(fields['Quote Items JSON']);
-    const priceKeys = ['interL', 'interD', 'interH', 'outerL', 'outerD', 'outerH', 'noOfLevels', 'levelHeights', 'qty', 'dimensionBasis'];
-    const repriced = raw.items.map((item: any, index: number) => priceKeys.some(key => String(item[key] ?? '') !== String(original[index][key] ?? '')));
-    if (repriced.some(Boolean) && !fields['Discount Type'] && Number(fields.Discount ?? 1) < 1) {
+    const priceKeys = ['itemType', 'interL', 'interD', 'interH', 'outerL', 'outerD', 'outerH', 'noOfLevels', 'levelHeights', 'qty', 'dimensionBasis', 'accessories', 'accessoryQty', 'customAccessories', 'optionalAddonSelections'];
+    const pricingValue = (item: any, key: string) => key === 'optionalAddonSelections'
+      ? JSON.stringify(item.optionalAddonSelections ?? storedOptionalAddons(item).map(addon => addon.name))
+      : item[key] && typeof item[key] === 'object' ? JSON.stringify(item[key]) : String(item[key] ?? '');
+    const repriced = raw.items.map((item: any, index: number) => priceKeys.some(key => pricingValue(item, key) !== pricingValue(original[index], key))
+      || (item.itemType === '單塊板件' && item.forWhat !== original[index].forWhat));
+    const offerChanged = String(raw.promotionType) !== String(fields['Promotion / Offer Type'] || '')
+      || String(raw.discountType) !== String(fields['Discount Type'] || '無折扣')
+      || Number(raw.discountMultiplier || 0) !== Number(fields['Discount Multiplier'] || 0)
+      || Number(raw.discountAmountHkd || 0) !== Number(fields['Discount Amount HKD'] || 0)
+      || String(raw.deliveryOfferReason) !== String(fields['Delivery Offer Reason'] || '');
+    if (repriced.some(Boolean) && !offerChanged && !fields['Discount Type'] && Number(fields.Discount ?? 1) < 1) {
       throw new Error('呢張舊報價嘅優惠未有完整記錄，請先核對優惠，避免重新計價時遺失折扣。');
     }
     raw.items = raw.items.map((item: any, index: number) => {
       if (repriced[index] && item.itemType === 'Display box 展示盒' && item.dimensionBasis === OUTER_DIMENSION_BASIS) {
-        const reference = calculatedItemFromStored(original[index], {});
+        const reference = calculatedItemFromStored({ ...item, interL: item.interL || 1, interD: item.interD || 1, interH: item.interH || 1 }, {});
         const next = { ...item };
         for (const axis of ['L', 'D', 'H']) {
           const outside = `outer${axis}`;
@@ -4729,11 +4738,24 @@ installQuoteEditor({
     const preparedById = new Map(prepared.items.map(item => [item.item_id, item]));
     const finalItems = items.map(item => preparedById.get(item.item_id) || item);
     const subtotal = repriced.some(Boolean) ? Math.round(finalItems.reduce((sum, item) => sum + Number(item.amount || 0), 0) * 100) / 100 : Number(fields['Sub Total'] || 0);
-    const total = repriced.some(Boolean) ? Math.max(0, Math.ceil(subtotal - quoteDiscountValue(fields, subtotal))) : Number(fields.Total || 0);
+    const offer = offerChanged ? buildAuthoritativeQuoteBody(raw, true) : null;
+    const offerFields = offer ? {
+      'Promotion / Offer Type': offer.promotionType || null,
+      'Discount Type': offer.discountType,
+      'Discount Multiplier': offer.discountType === '百分比折扣' ? offer.discountMultiplier : null,
+      'Discount Amount HKD': offer.discountType === '指定金額扣減' ? offer.discountAmountHkd : 0,
+      'Discount Reason': offer.discountReason || null,
+      'Delivery Offer Reason': raw.deliveryOfferReason || null,
+    } : {};
+    const discount = quoteDiscountValue({ ...fields, ...offerFields }, subtotal);
+    const recalculateTotal = repriced.some(Boolean) || offerChanged;
+    const total = recalculateTotal ? Math.max(0, Math.ceil(subtotal - discount)) : Number(fields.Total || 0);
     return {
       fields: {
         'Quote Items JSON': JSON.stringify(finalItems), 'Description Summary': quoteDescriptionSummary(finalItems),
         'Sub Total': subtotal, Total: total,
+        ...offerFields,
+        ...(recalculateTotal ? { Discount: subtotal > 0 ? (subtotal - discount) / subtotal : 1 } : {}),
         Notes: raw.notes, 'Terms and Conditions': raw.terms, 'Quote Language': raw.quoteLanguage,
         'Valid Until': raw.validUntil || null,
       },
@@ -5193,7 +5215,9 @@ const renderQuoteForm = async (req: Request, res: Response, editingRecord?: { id
       const saved = Object.fromEntries(keys.map(key => [key, item[key] ?? '']));
       saved.hongKongDelivery = item.hongKongDelivery ?? item.deliveryCostReserve ?? 0;
       const reference = item.itemType === 'Display box 展示盒' && item.dimensionBasis === OUTER_DIMENSION_BASIS ? calculatedItemFromStored(item, {}) : null;
-      return { ...saved, accessoryQty: accessoryMapFromStoredItem(item), customAccessories: item.customAccessories || [],
+      const savedPricing = Object.fromEntries([...keys, 'accessories', 'accessoryQty', 'customAccessories'].filter(key => !['description', 'forWhat', 'freight', 'hongKongDelivery', 'profit', 'amount'].includes(key) && item[key] !== undefined).map(key => [key, item[key]]));
+      savedPricing.optionalAddonSelections = storedOptionalAddons(item).map(addon => addon.name);
+      return { ...saved, savedPricing, accessoryQty: accessoryMapFromStoredItem(item), customAccessories: item.customAccessories || [],
         optionalAddons: storedOptionalAddons(item), outerIncrements: Object.fromEntries(['L', 'D', 'H'].map(axis => [axis, reference ? Number((reference as any)[`outer${axis}`]) - Number((reference as any)[`inter${axis}`]) : 0])) };
     }),
   }) : '';
@@ -5201,7 +5225,7 @@ const renderQuoteForm = async (req: Request, res: Response, editingRecord?: { id
     <div class="doc-card">
       ${docHeader(editingRecord ? '修改報價' : '建立報價單', editingRecord ? 'Edit Quote' : 'Create Quote')}
       <div class="doc-body">
-        ${f ? `<div class="alert alert-info"><strong>${escapeHtml(String(f['Quote Number'] || ''))}</strong> · 修改尺寸、層數、數量或內容後，先預覽再儲存。中國運費、香港運費、利潤及原本優惠保持不變。</div>` : ''}
+        ${f ? `<div class="alert alert-info"><strong>${escapeHtml(String(f['Quote Number'] || ''))}</strong> · 可修改現有項目嘅產品類型、配件、尺寸、層數、數量、內容及優惠，先預覽再儲存。中國運費、香港運費及利潤保留原數。</div>` : ''}
         <form id="quoteForm">
 
           <div class="section">
@@ -5630,7 +5654,7 @@ const renderQuoteForm = async (req: Request, res: Response, editingRecord?: { id
           <div style="text-align:right;">
             <button type="submit" class="btn btn-primary" style="font-size:16px;padding:12px 32px;">${editingRecord ? '重新計價並預覽' : 'Generate Quote'}</button>
           </div>
-          ${editingRecord ? `<div class="offer-preview" id="quoteEditResult" style="display:none;margin-top:20px;"><div class="line"><span>原本總額</span><strong id="quoteEditOldTotal"></strong></div><div class="line final"><span>修改後總額</span><strong id="quoteEditNewTotal"></strong></div><p id="quoteEditMessage" role="status"></p><button type="button" id="quoteEditConfirm" class="btn btn-primary" style="display:none;">確認儲存修改</button></div>` : ''}
+          ${editingRecord ? `<div class="offer-preview" id="quoteEditResult" style="display:none;margin-top:20px;"><div class="line"><span>原本總額</span><strong id="quoteEditOldTotal"></strong></div><div class="line final"><span>修改後總額</span><strong id="quoteEditNewTotal"></strong></div><p id="quoteEditMessage" role="status"></p><button type="button" id="quoteEditConfirm" class="btn btn-primary" style="display:none;">確認儲存修改</button><a id="quoteEditContinue" class="btn btn-primary" href="/admin/quote/${escapeHtml(editingRecord.id)}/edit" style="display:none;">繼續修改報價</a></div>` : ''}
         </form>
       </div>
     </div>
@@ -7658,7 +7682,7 @@ app.get(['/quote/:token', '/q/:token'], async (req: Request, res: Response) => {
 
           ${displayedNotes ? `<div class="section" style="margin-top:16px;"><div class="section-title">${L.notes}</div><p style="font-size:14px;">${nl2br(displayedNotes)}</p></div>` : ''}
           ${renderQuoteResourceLinks(isEnglish)}
-          ${quote['Terms and Conditions'] ? `<div class="section"><div class="section-title">${L.terms}</div><p style="font-size:13px;color:#374151;">${nl2br(isEnglish ? DEFAULT_TERMS_EN : String(quote['Terms and Conditions'] || ''))}</p></div>` : ''}
+          ${quote['Terms and Conditions'] ? `<div class="section"><div class="section-title">${L.terms}</div><p style="font-size:13px;color:#374151;">${nl2br(isEnglish && String(quote['Terms and Conditions']).trim() === DEFAULT_TERMS.trim() ? DEFAULT_TERMS_EN : String(quote['Terms and Conditions']))}</p></div>` : ''}
 
           <div class="thank-you">${L.thankYou}</div>
         </div>
@@ -8328,9 +8352,10 @@ app.get(['/invoice/:token', '/i/:token'], async (req: Request, res: Response) =>
       isEnglish,
       sourceQuoteFields?.['Valid Until']
     );
-    const invoiceTerms = isEnglish
+    const savedInvoiceTerms = String(of['Terms and Conditions'] || sourceQuoteFields?.['Terms and Conditions'] || DEFAULT_TERMS);
+    const invoiceTerms = isEnglish && savedInvoiceTerms.trim() === DEFAULT_TERMS.trim()
       ? DEFAULT_TERMS_EN
-      : String(of['Terms and Conditions'] || sourceQuoteFields?.['Terms and Conditions'] || DEFAULT_TERMS);
+      : savedInvoiceTerms;
     const balanceDue = status === 'Paid' ? 0 : total;
 
     const content = `
