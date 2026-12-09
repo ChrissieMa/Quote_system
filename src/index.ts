@@ -1,6 +1,7 @@
 import express, { NextFunction, Request, Response } from 'express';
 import Airtable, { FieldSet } from 'airtable';
 import crypto from 'crypto';
+import path from 'node:path';
 import multer from 'multer';
 import { createAttributionRouter, AttributionRouterOptions } from './attribution-router';
 import { nextBusinessNumber } from './attribution-numbering-isolation';
@@ -316,7 +317,11 @@ if (GOOGLE_DRIVE_QUOTATION_IMAGE_PROVIDER) {
   );
 }
 
-const LOGO_URL = 'https://d2xsxph8kpxj0f.cloudfront.net/310519663253730031/dEsUrrvecqqFg5CteTMEZc/LKSnewLOGO%E9%80%8F%E6%98%8E2023_2674f8ba.png';
+const LOGO_URL = '/assets/lks-document-logo-20261209.png';
+app.get(LOGO_URL, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.sendFile(path.resolve(__dirname, '../assets/lks-document-logo-20261209.png'));
+});
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
 const generateToken = () => generatePublicToken();
@@ -3342,8 +3347,8 @@ const SHARED_CSS = `
     border-bottom: 3px solid #d8833b;
     background: #fff;
   }
-  .doc-header .logo { width: 100px; flex-shrink: 0; }
-  .doc-header .logo img { width: 100%; height: auto; display: block; }
+  .doc-header .logo { width: 140px; flex-shrink: 0; }
+  .doc-header .logo img { width: 100%; height: 94px; object-fit: cover; display: block; }
   .doc-header .doc-title {
     flex: 1;
     text-align: center;
