@@ -27,7 +27,7 @@ jobs:
       - name: Use exact Node runtime
         uses: actions/setup-node@v4
         with:
-          node-version: 22.23.4
+          node-version: 22.23.5
           cache: npm
 
       - name: Install locked dependencies
@@ -42,7 +42,7 @@ jobs:
 
       - name: Verify runtime and browser
         run: |
-          test "$(node --version)" = "v22.23.4"
+          test "$(node --version)" = "v22.23.5"
           command -v google-chrome
           test "$(google-chrome --product-version)" = "158.0.8127.88"
           google-chrome --version
