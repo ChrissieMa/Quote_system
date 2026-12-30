@@ -367,8 +367,8 @@ test('Quote editor release preserves Production-disabled gates and loads durable
   const normalized = source.replace('const ATTRIBUTION_ACTIVATION_ENABLED = true;', 'const ATTRIBUTION_ACTIVATION_ENABLED = false;').replace('const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = true;', 'const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = false;');
   assert.ok(cli.includes('const ATTRIBUTION_ACTIVATION_ENABLED = false;'));
   assert.ok(cli.includes('const ATTRIBUTION_SYNTHETIC_ACCEPTANCE_ENABLED = false;'));
-  // Reviewed document logo asset and sizing only; activation code stays unchanged.
-  assert.equal(createHash('sha256').update(normalized).digest('hex'), '2fae8523c2b61cbed583e60e4b9edc2ceefb38996b3d6fb42057dd9bd12d6b60');
+  // Reviewed Create Quote Hong Kong date helper only; activation code stays unchanged.
+  assert.equal(createHash('sha256').update(normalized).digest('hex'), '2cd518ed2b0e154b19ad047c2fbbcf0b6dbcb9db3f01613614b870028bc9a4a8');
   assert.ok(cli.includes('if (ATTRIBUTION_ACTIVATION_ENABLED) {'));
   assert.ok(cli.indexOf('loadApprovedAttributionDeploymentFile(') > cli.indexOf('if (ATTRIBUTION_ACTIVATION_ENABLED)'));
   assert.ok(cli.indexOf('runtime.activateAttribution({') > cli.indexOf('loadApprovedAttributionDeploymentFile('));
