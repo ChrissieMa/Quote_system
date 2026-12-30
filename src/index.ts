@@ -7231,7 +7231,7 @@ app.post('/quote/create', requireAdminOrPilotInternal, requireSameOrigin, async 
       throw new Error('Invalid internal Quote Pilot public token.');
     }
     const publicToken = requestedPilotToken || generateToken();
-    const quoteDate = new Date().toISOString().split('T')[0];
+    const quoteDate = getHongKongDate();
 
     let selectedCustomerId = String(b.customerRecordId || '').trim();
     const customerSource = String(b.customerSource || '').trim();
